@@ -58,7 +58,7 @@ function byDoc<T extends { doc: string }>(lines: T[]): [string, T[]][] {
 }
 type SortKey = "date" | "doc" | "item" | "description" | "pending" | "state" | "exec" | "open" | "stock" | "request";
 const DIFF: OOState[] = ["done", "partial", "missing"];
-const STATE_RANK: Record<OOState, number> = { done: 0, partial: 1, missing: 2, open: 3, flo: 4 };
+const STATE_RANK: Record<OOState, number> = { done: 0, partial: 1, missing: 2, unsynced: 3, open: 4, flo: 5 };
 /** dd/mm/yyyy → yyyymmdd για σύγκριση */
 const dkey = (s: string) => {
   const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
