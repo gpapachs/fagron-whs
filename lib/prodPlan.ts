@@ -15,6 +15,13 @@ export type PlanRow = {
   release: string;
   comments: string;
   bulk: string;
+  /** μορφή «Pending orders» (open orders Excel με πλάνο) */
+  kind: "plan" | "pending";
+  orderStatus: string;
+  priority: string;
+  bulkExpected: number | null;
+  avail: string;
+  qc: string;
 };
 
 const norm = (s: unknown) =>
@@ -40,8 +47,12 @@ const num = (v: unknown) => {
 
 /** φύλλο Excel → { headers, rows } (γραμμή επικεφαλίδων με «Order Invoice» και «Code») */
 export function planSheetToFile(aoa: unknown[][]): OOFile {
-  const hi = aoa.findIndex((r) => r.some((v) => norm(v) === "order invoice") && r.some((v) => norm(v) === "code"));
-  if (hi < 0) throw new Error("Δεν βρέθηκε γραμμή επικεφαλίδων με «Order Invoice» και «Code» — είναι το πλάνο παραγωγής;");
+  const hi = aoa.findIndex(
+    (r) =>
+      (r.some((v) => norm(v) === "order invoice") && r.some((v) => norm(v) === "code")) ||
+      (r.some((v) => norm(v) === "tradecode") && r.some((v) => norm(v) === "item code"))
+  );
+  if (hi < 0) throw new Error("Δεν βρέθηκε γραμμή επικεφαλίδων («Order Invoice» + «Code» ή «Tradecode» + «Item Code»).");
   const headers = aoa[hi].map((v) => str(v));
   const rows = aoa
     .slice(hi + 1)
@@ -52,22 +63,55 @@ export function planSheetToFile(aoa: unknown[][]): OOFile {
 
 export function parsePlan(file: OOFile): PlanRow[] {
   const H = file.headers.map(norm);
-  const col = (n: string) => H.findIndex((h) => h === n);
-  const c = {
-    prodDate: col("production date"),
-    doc: col("order invoice"),
-    item: col("code"),
-    description: col("description"),
-    customer: col("customer"),
-    qty: col("qty for production"),
-    produced: col("produced qty"),
-    completed: col("completed"),
-    state: col("state"),
-    batch: col("final batch"),
-    release: col("expected release date"),
-    comments: col("comments"),
-    bulk: col("bulkcode"),
+  const col = (...ns: string[]) => {
+    for (const n of ns) {
+      const i = H.findIndex((h) => h === n);
+      if (i >= 0) return i;
+    }
+    return -1;
   };
+  const pending = H.includes("tradecode");
+  const c = pending
+    ? {
+        prodDate: col("bulk estimated delivery date", "estimated delivery date"),
+        doc: col("tradecode"),
+        item: col("item code"),
+        description: col("item description"),
+        customer: col("customer"),
+        qty: col("qty pending"),
+        produced: -1,
+        completed: -1,
+        state: col("order status"),
+        batch: -1,
+        release: col("estimated delivery date"),
+        comments: col("internal comments"),
+        bulk: col("bulk code"),
+        orderStatus: col("order status"),
+        priority: col("priority"),
+        bulkExpected: col("bulk expected qty"),
+        avail: col("status"),
+        qc: col("qc status"),
+      }
+    : {
+        prodDate: col("production date"),
+        doc: col("order invoice"),
+        item: col("code"),
+        description: col("description"),
+        customer: col("customer"),
+        qty: col("qty for production"),
+        produced: col("produced qty"),
+        completed: col("completed"),
+        state: col("state"),
+        batch: col("final batch"),
+        release: col("expected release date"),
+        comments: col("comments"),
+        bulk: col("bulkcode"),
+        orderStatus: -1,
+        priority: col("high priority release"),
+        bulkExpected: -1,
+        avail: -1,
+        qc: -1,
+      };
   if (c.doc < 0 || c.item < 0) throw new Error("Λείπουν οι στήλες «Order Invoice» / «Code».");
   const g = (r: OOCell[], i: number) => (i >= 0 ? r[i] : null);
   return file.rows
@@ -85,6 +129,12 @@ export function parsePlan(file: OOFile): PlanRow[] {
       release: str(g(r, c.release)),
       comments: str(g(r, c.comments)),
       bulk: str(g(r, c.bulk)),
+      kind: (pending ? "pending" : "plan") as PlanRow["kind"],
+      orderStatus: str(g(r, c.orderStatus)).replace(/^-$/, ""),
+      priority: str(g(r, c.priority)).replace(/^(false|-)$/i, ""),
+      bulkExpected: num(g(r, c.bulkExpected)),
+      avail: str(g(r, c.avail)),
+      qc: str(g(r, c.qc)).replace(/^-$/, ""),
     }))
     .filter((r) => r.doc && r.item);
 }
@@ -101,5 +151,11 @@ export function planIndex(rows: PlanRow[]) {
 
 export const planSummary = (p: PlanRow[]) =>
   p
-    .map((r) => `${r.prodDate} · ${r.qty ?? ""}${r.produced != null ? ` (παρήχθησαν ${r.produced})` : ""}${r.completed ? " · completed" : ""}${r.batch ? ` · ${r.batch}` : ""}`)
+    .map((r) =>
+      r.kind === "pending"
+        ? [`Pending ${r.qty ?? ""}`, r.orderStatus, r.bulk && `bulk ${r.bulk}${r.bulkExpected ? ` (αναμ. ${r.bulkExpected})` : ""}`, r.prodDate && `παράδ. ${r.prodDate}`, r.priority && `prio ${r.priority}`, r.avail, r.comments]
+            .filter(Boolean)
+            .join(" · ")
+        : `${r.prodDate} · ${r.qty ?? ""}${r.produced != null ? ` (παρήχθησαν ${r.produced})` : ""}${r.completed ? " · completed" : ""}${r.batch ? ` · ${r.batch}` : ""}`
+    )
     .join(" | ");

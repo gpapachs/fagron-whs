@@ -369,7 +369,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
           /* επόμενο φύλλο */
         }
       }
-      if (!pf) throw new Error("Δεν βρέθηκε φύλλο με στήλες «Order Invoice» και «Code».");
+      if (!pf) throw new Error("Δεν βρέθηκε φύλλο με στήλες «Tradecode» + «Item Code» ή «Order Invoice» + «Code».");
       const parsed = parsePlan(pf);
       if (!parsed.length) throw new Error("Δεν βρέθηκαν γραμμές παραγωγής με παραγγελία.");
       const { error: err } = await createClient()
@@ -456,7 +456,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               {busy === "upload" ? "Φόρτωση…" : "Ανέβασμα Excel"}
             </button>
             <input ref={planRef} type="file" accept=".xlsx,.xlsm,.xls" hidden onChange={onPlanFile} />
-            <button type="button" className="btn ghost" onClick={() => planRef.current?.click()} disabled={busy === "plan"} title="Excel «Production plan» (στήλες Order Invoice, Code, Qty for Production …)">
+            <button type="button" className="btn ghost" onClick={() => planRef.current?.click()} disabled={busy === "plan"} title="Excel «Pending orders» (Tradecode, Item Code, Order Status, Bulk …) ή «Production plan» (Order Invoice, Code …)">
               {busy === "plan" ? "Πλάνο…" : "Πλάνο παραγωγής"}
             </button>
             <button type="button" className="btn ghost" onClick={excel} disabled={!!busy || !evals.length} title="Οι στήλες του αρχείου + αποτέλεσμα WMS (φύλλα: Εκτελέστηκαν, Όλες, Σύνοψη)">
@@ -710,14 +710,28 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                             </td>
                             {plan && (
                               <td data-label="Παραγωγή" className="oo-plan">
-                                {planOf(l).map((p, i) => (
-                                  <div key={i} className={p.completed ? "done" : ""} title={[p.state && `State ${p.state}`, p.comments, p.release && `Release ${p.release}`].filter(Boolean).join(" · ")}>
-                                    {p.prodDate} · <b>{fq(p.qty)}</b>
-                                    {p.produced != null && p.produced !== p.qty ? <span className="dim"> (παρήχθ. {fq(p.produced)})</span> : null}
-                                    {p.completed ? " ✓" : ""}
-                                    {p.batch && <div className="dim">{p.batch}</div>}
-                                  </div>
-                                ))}
+                                {planOf(l).map((p, i) =>
+                                  p.kind === "pending" ? (
+                                    <div key={i} title={[p.avail, p.qc && `QC ${p.qc}`, p.comments, p.release && `Παράδοση ${p.release}`].filter(Boolean).join(" · ")}>
+                                      Pending <b>{fq(p.qty)}</b>
+                                      {p.orderStatus && <span className="oo-plan-st"> · {p.orderStatus}</span>}
+                                      {p.priority && <span> · prio {p.priority}</span>}
+                                      {(p.bulk || p.prodDate) && (
+                                        <div className="dim">
+                                          {p.bulk ? `bulk ${p.bulk}${p.bulkExpected ? ` (αναμ. ${fq(p.bulkExpected)})` : ""}` : ""}
+                                          {p.prodDate ? `${p.bulk ? " · " : ""}${p.prodDate}` : ""}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div key={i} className={p.completed ? "done" : ""} title={[p.state && `State ${p.state}`, p.comments, p.release && `Release ${p.release}`].filter(Boolean).join(" · ")}>
+                                      {p.prodDate} · <b>{fq(p.qty)}</b>
+                                      {p.produced != null && p.produced !== p.qty ? <span className="dim"> (παρήχθ. {fq(p.produced)})</span> : null}
+                                      {p.completed ? " ✓" : ""}
+                                      {p.batch && <div className="dim">{p.batch}</div>}
+                                    </div>
+                                  )
+                                )}
                                 {!planOf(l).length && <span className="dim">—</span>}
                               </td>
                             )}
