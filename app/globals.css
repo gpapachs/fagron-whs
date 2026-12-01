@@ -1796,3 +1796,6 @@ input:disabled { opacity: .75; }
 .oo-cust { position: relative; min-width: 240px; }
 .oo-cust input { padding-right: 26px; }
 .oo-x { position: absolute; right: 6px; bottom: 7px; border: 0; background: none; color: var(--ink-dim); cursor: pointer; font-size: 12px; }
+.oo-dochead td { background: var(--surface-2, #f6f6f7); border-top: 2px solid var(--border); padding: 6px 10px !important; font-size: 13px; }
+.oo-doccnt { float: right; display: inline-flex; gap: 4px; align-items: center; color: var(--ink-dim); font-size: 12px; }
+@media (max-width: 760px) { .oo-dochead td { display: block; } .oo-doccnt { float: none; margin-left: 6px; } }

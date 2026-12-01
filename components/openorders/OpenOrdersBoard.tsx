@@ -49,6 +49,12 @@ async function loadErp(): Promise<{ lines: ErpLine[]; at: string | null }> {
   return { lines: out, at };
 }
 const LSKEY = "openorders.v1";
+/** γραμμές ανά παραγγελία (ΠΑΡ), με τη σειρά που εμφανίζονται */
+function byDoc<T extends { doc: string }>(lines: T[]): [string, T[]][] {
+  const m = new Map<string, T[]>();
+  for (const l of lines) m.set(l.doc, [...(m.get(l.doc) ?? []), l]);
+  return [...m.entries()];
+}
 type SortKey = "date" | "doc" | "item" | "description" | "pending" | "state" | "exec" | "open" | "stock" | "request";
 const DIFF: OOState[] = ["done", "partial", "missing"];
 const STATE_RANK: Record<OOState, number> = { done: 0, partial: 1, missing: 2, open: 3, flo: 4 };
@@ -552,8 +558,29 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                           {th("request", "Request / σχόλια")}
                         </tr>
                       </thead>
-                      <tbody>
-                        {c.lines.map((l) => (
+                      {byDoc(c.lines).map(([doc, dl]) => (
+                      <tbody key={doc} className="oo-doc">
+                        <tr className="oo-dochead">
+                          <td colSpan={10}>
+                            <b className="mono">{doc}</b>
+                            {dl[0].series && <span className="dim"> · {dl[0].series}</span>}
+                            {dl[0].date && <span> · {dl[0].date}</span>}
+                            {dl[0].invoice && <span> · PO {dl[0].invoice}</span>}
+                            {dl[0].request && <span> · Req. {dl[0].request}</span>}
+                            <span className="oo-doccnt">
+                              {dl.length} {dl.length === 1 ? "γραμμή" : "γραμμές"}
+                              {(["done", "partial", "open", "missing", "flo"] as OOState[]).map((k) => {
+                                const n = dl.filter((l) => l.state === k).length;
+                                return n ? (
+                                  <span key={k} className={`sh-badge ${k === "open" ? "ok" : k === "missing" || k === "flo" ? "none" : k}`} title={OO_STATE_TXT[k]}>
+                                    {n}
+                                  </span>
+                                ) : null;
+                              })}
+                            </span>
+                          </td>
+                        </tr>
+                        {dl.map((l) => (
                           <tr key={l.idx} className={`sh-row ${l.state === "open" ? "ok" : l.state === "missing" || l.state === "flo" ? "none" : l.state}`}>
                             <td data-label="Ημ/νία">{l.date}</td>
                             <td data-label="ΠΑΡ / PO">
@@ -605,6 +632,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                           </tr>
                         ))}
                       </tbody>
+                      ))}
                     </table>
                   </div>
                 )}
