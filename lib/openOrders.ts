@@ -58,6 +58,8 @@ export type OOEval = OORow & {
   openWms: number | null; // ανοιχτό υπόλοιπο LS τώρα (null αν δεν υπάρχει LS)
   doneQty: number; // πόσο από το Pending του Excel έχει εκτελεστεί
   clLists: WmsLine[];
+  /** λίστες CL που δεν είναι completed (όταν δεν μετράνε) */
+  clPending: WmsLine[];
   stock: number;
   note: string;
 };
@@ -214,7 +216,8 @@ export function erpToFile(lines: ErpLine[]): OOFile {
   };
 }
 
-export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: Map<string, number>): OOEval[] {
+/** opts.onlyCompletedCL: οι λίστες SALEXPORTCL που δεν είναι completed δεν μετράνε ως εκτέλεση (η ποσότητά τους μένει ανοιχτή) */
+export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: Map<string, number>, opts: { onlyCompletedCL?: boolean } = {}): OOEval[] {
   const by = new Map<string, WmsLine[]>();
   const docs = new Set<string>();
   for (const w of wms) {
@@ -228,18 +231,23 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
   return rows.map((r) => {
     const stock = stockByItem.get(r.item) ?? 0;
     const pend = r.pending ?? r.ordered ?? 0;
-    const base = { ...r, executed: 0, openWms: null as number | null, doneQty: 0, clLists: [] as WmsLine[], stock, note: "" };
+    const base = { ...r, executed: 0, openWms: null as number | null, doneQty: 0, clLists: [] as WmsLine[], clPending: [] as WmsLine[], stock, note: "" };
     if (noWms(r)) return { ...base, state: "flo" as const };
     const k = `${r.doc}|${r.item}`;
     const lines = by.get(k) ?? [];
     if (!lines.length) return { ...base, state: "missing" as const, note: docs.has(r.doc) ? "Ο ΠΑΡ υπάρχει στο WMS, αλλά χωρίς αυτόν τον κωδικό" : "Ο ΠΑΡ δεν υπάρχει στις λίστες του WMS" };
-    const cl = lines.filter((l) => l.type === "CL").sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+    const allCl = lines.filter((l) => l.type === "CL").sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+    const cl = opts.onlyCompletedCL ? allCl.filter((l) => l.completed) : allCl;
+    const clPending = opts.onlyCompletedCL ? allCl.filter((l) => !l.completed) : [];
+    const pendingQty = clPending.reduce((s, l) => s + l.qty, 0);
     const ls = lines.filter((l) => l.type === "LS");
     const executed = cl.reduce((s, l) => s + l.qty, 0);
     const ordered = Math.max(r.ordered ?? 0, ...ls.map((l) => l.init), ...cl.map((l) => l.init));
     let openWms: number | null = null;
     if (ls.length) openWms = ls.every((l) => l.completed) ? 0 : ls.filter((l) => !l.completed).reduce((s, l) => s + l.qty, 0);
     else if (ordered > 0) openWms = Math.max(0, ordered - executed);
+    // μη ολοκληρωμένες CL: η ποσότητά τους θεωρείται ακόμα ανοιχτή
+    if (openWms != null && pendingQty > 0) openWms = ordered > 0 ? Math.min(ordered, openWms + pendingQty) : openWms + pendingQty;
     // ό,τι έχει ήδη καλυφθεί από προηγούμενη γραμμή του ίδιου ΠΑΡ/κωδικού
     const prev = used.get(k) ?? 0;
     const openLeft = openWms == null ? null : Math.max(0, openWms - prev);
@@ -255,7 +263,7 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
     } else state = "open";
     used.set(k, prev + Math.min(pend, openLeft ?? pend));
     const note = state === "done" && !cl.length ? "Η γραμμή έκλεισε στο WMS χωρίς εκτελεσμένη λίστα" : "";
-    return { ...base, state, executed, openWms, doneQty, clLists: cl, note };
+    return { ...base, state, executed, openWms, doneQty, clLists: cl, clPending, note: clPending.length ? [note, `${clPending.length} λίστα(ες) CL σε εξέλιξη δεν μετράνε`].filter(Boolean).join(" · ") : note };
   });
 }
 

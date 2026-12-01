@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppBar from "@/components/AppBar";
 import KpiTiles from "@/components/KpiTiles";
+import CustomerPicker, { custKey } from "@/components/openorders/CustomerPicker";
 import LivePill from "@/components/LivePill";
 import { createClient } from "@/lib/supabase/client";
 import { useCoalesced, useWmsLive } from "@/lib/live";
@@ -119,12 +120,13 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [flash, setFlash] = useState(0);
-  const [cust, setCust] = useState("");
   const [state, setState] = useState<"all" | OOState>("all");
   const [q, setQ] = useState("");
   const [flo, setFlo] = useState(false);
   const [diffOnly, setDiffOnly] = useState(false);
   const [missing, setMissing] = useState(true);
+  const [selSet, setSelSet] = useState<Set<string>>(new Set());
+  const [onlyDoneCL, setOnlyDoneCL] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const [custSort, setCustSort] = useState<"diff" | "name" | "lines">("diff");
   const [closed, setClosed] = useState<Set<string>>(new Set());
@@ -138,6 +140,8 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
       if (s.cat) setCat(s.cat);
       if (typeof s.diffOnly === "boolean") setDiffOnly(s.diffOnly);
       if (typeof s.missing === "boolean") setMissing(s.missing);
+      if (typeof s.onlyDoneCL === "boolean") setOnlyDoneCL(s.onlyDoneCL);
+      if (Array.isArray(s.sel)) setSelSet(new Set(s.sel));
       if (s.sort) setSort(s.sort);
       if (s.custSort) setCustSort(s.custSort);
     } catch {
@@ -146,11 +150,11 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   }, []);
   useEffect(() => {
     try {
-      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort, source, cat }));
+      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort, source, cat, onlyDoneCL, sel: [...selSet] }));
     } catch {
       /* τίποτα */
     }
-  }, [flo, diffOnly, missing, sort, custSort, source, cat]);
+  }, [flo, diffOnly, missing, sort, custSort, source, cat, onlyDoneCL, selSet]);
 
   const erpFile = useMemo(() => (erp && erp.lines.length ? erpToFile(erp.lines) : null), [erp]);
   const file = source === "erp" ? erpFile : excelFile;
@@ -222,14 +226,12 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
     else if (sig.key === "erp_orders") erpFlush();
   });
 
-  const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock) : []), [rows, wms, stock]);
+  const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock, { onlyCompletedCL: onlyDoneCL }) : []), [rows, wms, stock, onlyDoneCL]);
   const seriesList = useMemo(() => [...new Set(evals.map((e) => e.series).filter(Boolean))].sort(), [evals]);
   const base = useMemo(() => evals.filter((e) => (!cat || e.cat === cat) && (!series || e.series === series) && (flo || e.state !== "flo") && (missing || e.state !== "missing") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, missing, diffOnly, cat, series]);
   const custs = useMemo(() => groupByCustomer(base), [base]);
   const t = q.trim().toLowerCase();
-  const cq = cust.trim().toLowerCase();
-  const custMatch = (e: { customer: string; partnerCode: string }) =>
-    !cq || e.customer.toLowerCase() === cq || e.customer.toLowerCase().includes(cq) || e.partnerCode.toLowerCase().startsWith(cq);
+  const custMatch = (e: { customer: string; partnerCode: string }) => !selSet.size || selSet.has(custKey(e.partnerCode, e.customer));
   const shown = useMemo(() => {
     const g = groupByCustomer(
       base.filter(
@@ -275,7 +277,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
         return r * sort.dir || a.idx - b.idx;
       }),
     }));
-  }, [base, cust, state, t, sort, custSort]);
+  }, [base, selSet, state, t, sort, custSort]);
   const th = (key: SortKey, label: string, cls = "") => (
     <th
       className={`oo-sort ${cls} ${sort?.key === key ? "on" : ""}`}
@@ -395,27 +397,18 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
         </div>
 
         <div className="st-filters an-filters">
-          <label className="field oo-cust">
-            Πελάτης
-            <input
-              list="oo-custs"
-              value={cust}
-              onChange={(e) => setCust(e.target.value)}
-              placeholder={`όνομα ή κωδικός (${custs.length} πελάτες)`}
-            />
-            {cust && (
-              <button type="button" className="oo-x" onClick={() => setCust("")} title="Καθαρισμός πελάτη">
-                ✕
-              </button>
-            )}
-            <datalist id="oo-custs">
-              {custs.map((c) => (
-                <option key={c.customer} value={c.customer}>
-                  {[c.lines[0]?.partnerCode, `${c.lines.length} γραμμές`].filter(Boolean).join(" · ")}
-                </option>
-              ))}
-            </datalist>
-          </label>
+          <CustomerPicker
+            customers={custs.map((c) => ({
+              key: custKey(c.lines[0]?.partnerCode ?? "", c.customer),
+              name: c.customer,
+              code: c.lines[0]?.partnerCode ?? "",
+              lines: c.lines.length,
+              diff: c.done + c.partial + c.missing,
+            }))}
+            selected={selSet}
+            onChange={setSelSet}
+            userEmail={userEmail}
+          />
           {source === "erp" && (
             <>
               <label className="field">
@@ -454,6 +447,9 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               <option value="name">Αλφαβητικά</option>
             </select>
           </label>
+          <label className="st-check" title="Οι λίστες SALEXPORTCL που δεν έχουν ολοκληρωθεί (completed) στο WMS δεν μετράνε ως εκτέλεση· η ποσότητά τους μένει ανοιχτή">
+            <input type="checkbox" checked={onlyDoneCL} onChange={(e) => setOnlyDoneCL(e.target.checked)} /> Μόνο completed λίστες CL
+          </label>
           <label className="st-check" title="Μόνο γραμμές όπου το WMS διαφέρει από το Excel: Εκτελέστηκαν, Μερικώς, Όχι στο WMS">
             <input type="checkbox" checked={diffOnly} onChange={(e) => setDiffOnly(e.target.checked)} /> Μόνο με διαφορά
           </label>
@@ -467,7 +463,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
             type="button"
             className="btn ghost sm"
             onClick={() => {
-              setCust("");
+              setSelSet(new Set());
               setState("all");
               setQ("");
               setCat("");
@@ -616,7 +612,12 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                                 </div>
                               ))}
                               {l.clLists.length > 4 && <div className="dim">+{l.clLists.length - 4} ακόμα</div>}
-                              {!l.clLists.length && <span className="dim">—</span>}
+                              {l.clPending.map((e, i) => (
+                                <div key={`p${i}`} className="dim" title="Λίστα CL που δεν είναι completed — δεν μετράει">
+                                  ⏳ {e.list_no} · {fq(e.qty)} · {fdt(e.date)} · σε εξέλιξη
+                                </div>
+                              ))}
+                              {!l.clLists.length && !l.clPending.length && <span className="dim">—</span>}
                             </td>
                             <td className="num" data-label="Ανοιχτό WMS">
                               {l.openWms == null ? <span className="dim">—</span> : fq(l.openWms)}
