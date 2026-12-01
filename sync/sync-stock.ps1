@@ -1404,15 +1404,28 @@ with e as (
   where STLID is not null
   group by STLID
   having abs(sum(isnull(PRIMARYQTY, 0))) > 0.0001
+),
+d as (
+  select c.RELSTLID, sum(isnull(c.PRIMARYQTY, 0)) as done
+  from altec.STORETRADELINES c with (nolock)
+  join altec.FINTRADE cf with (nolock) on cf.ID = c.FTRID and isnull(cf.ISCANCELLED, 0) = 0
+  where c.RELSTLID in (select STLID from e)
+  group by c.RELSTLID
+),
+x as (
+  -- εκκρεμότητα = η μικρότερη από ITEMTRANSEST και (ποσότητα − ό,τι μετασχηματίστηκε): πιάνει και ΠΩΛ που δεν μείωσαν την εκκρεμότητα
+  select e.STLID, e.pend, isnull(d.done, 0) as done
+  from e left join d on d.RELSTLID = e.STLID
 )
 select l.ID as line_id, f.ID as ftr_id, f.TRADECODE as doc, ds.CODE as series, f.FTRDATE as doc_date,
        coalesce(nullif(l.zrequesteddate, ''), f.zrequesteddate) as requested, f.JUSTIFICATION as po,
        case when f.CUSID is not null then 'C' when f.SUPID is not null then 'S' else '' end as kind,
        coalesce(c.CODE, s.CODE) as partner_code, coalesce(c.NAME, s.NAME) as partner_name, cn.CODE as country,
        m.CODE as item, m.DESCRIPTION as description, l.PRIMARYQTY as qty,
-       case when isnull(l.PRIMARYQTY, 0) > e.pend then l.PRIMARYQTY - e.pend else 0 end as delivered, e.pend as pending, l.LINENUM as line_no
-from e
-join altec.STORETRADELINES l with (nolock) on l.ID = e.STLID
+       x.done as delivered, x.pend as est_pending,
+       case when isnull(l.PRIMARYQTY, 0) - x.done < x.pend then isnull(l.PRIMARYQTY, 0) - x.done else x.pend end as pending, l.LINENUM as line_no
+from x
+join altec.STORETRADELINES l with (nolock) on l.ID = x.STLID
 join altec.FINTRADE f with (nolock) on f.ID = l.FTRID
 left join altec.DOCSERIES ds with (nolock) on ds.CODEID = f.DSRID and ds.DOMAINTYPE = f.DOMAINTYPE
 left join altec.CUSTOMER c with (nolock) on c.ID = f.CUSID
@@ -1420,6 +1433,7 @@ left join altec.SUPPLIER s with (nolock) on s.ID = f.SUPID
 left join altec.COUNTRY cn with (nolock) on cn.CODEID = c.CNTID
 left join altec.MATERIAL m with (nolock) on m.ID = l.ITEID
 where f.DSRID in ($series) and isnull(f.ISCANCELLED, 0) = 0
+  and (case when isnull(l.PRIMARYQTY, 0) - x.done < x.pend then isnull(l.PRIMARYQTY, 0) - x.done else x.pend end) > 0.0001
 "@
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $t = Invoke-ErpSql $q
