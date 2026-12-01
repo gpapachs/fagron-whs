@@ -1342,8 +1342,8 @@ function Sync-Orders([string]$code = 'SALEXPORTCL') {
 
 # ------------------------------------------------------------------ ERP (Atlantis): ανοιχτές παραγγελίες
 # ΜΟΝΟ ανάγνωση (SELECT) από τη βάση του ERP. Ρυθμίσεις ERP_SQL_* στο rythmiseis.txt (χωρίς αυτές παραλείπεται).
-# Ανοιχτή = παραστατικό με STATUS 0 (όχι ολοκληρωμένο) και γραμμή με PRIMARYQTY − ό,τι έχει «μετασχηματιστεί» (γραμμές με RELSTLID = γραμμή,
-# π.χ. 00ΠΩΛ) > 0. Το DELIVEREDPRIMARYQTY δεν ενημερώνεται στο Atlantis. Σειρές: ERP_ORDER_SERIES (προεπιλογή 9001 ΠΑΡ, 9016 WOR, 9101 FLO).
+# Εκκρεμής ποσότητα = ITEMTRANSEST (εκκρεμείς κινήσεις ανά γραμμή, STLID) -- ίδια με το «υπόλοιπο» του Atlantis,
+# μαζί με τις γραμμές που κλείστηκαν χειροκίνητα. Το DELIVEREDPRIMARYQTY δεν ενημερώνεται στο Atlantis. Σειρές: ERP_ORDER_SERIES (προεπιλογή 9001 ΠΑΡ, 9016 WOR, 9101 FLO).
 function Get-ErpConnectionString {
   $server = Opt 'ERP_SQL_SERVER'
   if (-not $server) { return $null }
@@ -1383,7 +1383,7 @@ function Sync-ErpOrders([switch]$force) {
     # live: ελαφρύς έλεγχος κάθε ~20 δευτ. -- νέο παραστατικό (π.χ. 00ΠΩΛ από μετασχηματισμό) ή αλλαγή σε πρόσφατο
     if ($script:ErpCheckAt -and ((Get-Date) - $script:ErpCheckAt).TotalSeconds -lt 20) { return }
     $script:ErpCheckAt = Get-Date
-    $sig = Invoke-ErpSql "select cast(max(ID) as varchar(20)) + '|' + isnull(convert(varchar(30), (select max(LASTMODIFIED) from altec.FINTRADE with (nolock) where ID > (select max(ID) - 20000 from altec.FINTRADE with (nolock))), 126), '') as s from altec.FINTRADE with (nolock)"
+    $sig = Invoke-ErpSql "select cast(max(ID) as varchar(20)) + '|' + isnull(convert(varchar(30), (select max(LASTMODIFIED) from altec.FINTRADE with (nolock) where ID > (select max(ID) - 20000 from altec.FINTRADE with (nolock))), 126), '') + '|' + (select cast(count(*) as varchar(20)) + ':' + cast(isnull(max(ID), 0) as varchar(20)) + ':' + cast(cast(isnull(sum(PRIMARYQTY), 0) as decimal(28,4)) as varchar(40)) from altec.ITEMTRANSEST with (nolock)) as s from altec.FINTRADE with (nolock)"
     if ($null -eq $sig -or -not $sig.Rows.Count) { return }
     $sv = [string]$sig.Rows[0].s
     if (-not $script:ErpSig) { $script:ErpSig = $sv; return }
@@ -1392,40 +1392,34 @@ function Sync-ErpOrders([switch]$force) {
     if ($script:ErpFullAt -and ((Get-Date) - $script:ErpFullAt).TotalSeconds -lt 45) { return }
     $script:ErpSig = $sv
   } else {
-    try { $sig = Invoke-ErpSql "select cast(max(ID) as varchar(20)) + '|' + isnull(convert(varchar(30), (select max(LASTMODIFIED) from altec.FINTRADE with (nolock) where ID > (select max(ID) - 20000 from altec.FINTRADE with (nolock))), 126), '') as s from altec.FINTRADE with (nolock)"; if ($sig -and $sig.Rows.Count) { $script:ErpSig = [string]$sig.Rows[0].s } } catch {}
+    try { $sig = Invoke-ErpSql "select cast(max(ID) as varchar(20)) + '|' + isnull(convert(varchar(30), (select max(LASTMODIFIED) from altec.FINTRADE with (nolock) where ID > (select max(ID) - 20000 from altec.FINTRADE with (nolock))), 126), '') + '|' + (select cast(count(*) as varchar(20)) + ':' + cast(isnull(max(ID), 0) as varchar(20)) + ':' + cast(cast(isnull(sum(PRIMARYQTY), 0) as decimal(28,4)) as varchar(40)) from altec.ITEMTRANSEST with (nolock)) as s from altec.FINTRADE with (nolock)"; if ($sig -and $sig.Rows.Count) { $script:ErpSig = [string]$sig.Rows[0].s } } catch {}
   }
   $script:ErpFullAt = Get-Date
   Set-Content -Path $mark -Value (Get-Date -Format s) -Encoding UTF8
   $series = Opt 'ERP_ORDER_SERIES'; if ($series -notmatch '^[\d, ]+$') { $series = '9001,9016,9101' }
   $q = @"
-with o as (
-  select l.ID, l.FTRID, l.ITEID, l.PRIMARYQTY, l.LINENUM, l.zrequesteddate
-  from altec.FINTRADE f with (nolock)
-  join altec.STORETRADELINES l with (nolock) on l.FTRID = f.ID
-  where f.DSRID in ($series) and isnull(f.ISCANCELLED, 0) = 0 and isnull(f.STATUS, 0) = 0
-    and f.FTRDATE >= dateadd(year, -2, getdate()) and isnull(l.PRIMARYQTY, 0) > 0
-),
-d as (
-  select c.RELSTLID, sum(isnull(c.PRIMARYQTY, 0)) as done
-  from altec.STORETRADELINES c with (nolock)
-  join altec.FINTRADE cf with (nolock) on cf.ID = c.FTRID and isnull(cf.ISCANCELLED, 0) = 0
-  where c.RELSTLID in (select ID from o)
-  group by c.RELSTLID
+with e as (
+  select STLID, abs(sum(isnull(PRIMARYQTY, 0))) as pend
+  from altec.ITEMTRANSEST with (nolock)
+  where STLID is not null
+  group by STLID
+  having abs(sum(isnull(PRIMARYQTY, 0))) > 0.0001
 )
-select o.ID as line_id, f.ID as ftr_id, f.TRADECODE as doc, ds.CODE as series, f.FTRDATE as doc_date,
-       coalesce(nullif(o.zrequesteddate, ''), f.zrequesteddate) as requested, f.JUSTIFICATION as po,
+select l.ID as line_id, f.ID as ftr_id, f.TRADECODE as doc, ds.CODE as series, f.FTRDATE as doc_date,
+       coalesce(nullif(l.zrequesteddate, ''), f.zrequesteddate) as requested, f.JUSTIFICATION as po,
        case when f.CUSID is not null then 'C' when f.SUPID is not null then 'S' else '' end as kind,
        coalesce(c.CODE, s.CODE) as partner_code, coalesce(c.NAME, s.NAME) as partner_name, cn.CODE as country,
-       m.CODE as item, m.DESCRIPTION as description, o.PRIMARYQTY as qty, isnull(d.done, 0) as delivered, o.LINENUM as line_no
-from o
-join altec.FINTRADE f with (nolock) on f.ID = o.FTRID
-left join d on d.RELSTLID = o.ID
+       m.CODE as item, m.DESCRIPTION as description, l.PRIMARYQTY as qty,
+       case when isnull(l.PRIMARYQTY, 0) > e.pend then l.PRIMARYQTY - e.pend else 0 end as delivered, e.pend as pending, l.LINENUM as line_no
+from e
+join altec.STORETRADELINES l with (nolock) on l.ID = e.STLID
+join altec.FINTRADE f with (nolock) on f.ID = l.FTRID
 left join altec.DOCSERIES ds with (nolock) on ds.CODEID = f.DSRID and ds.DOMAINTYPE = f.DOMAINTYPE
 left join altec.CUSTOMER c with (nolock) on c.ID = f.CUSID
 left join altec.SUPPLIER s with (nolock) on s.ID = f.SUPID
 left join altec.COUNTRY cn with (nolock) on cn.CODEID = c.CNTID
-left join altec.MATERIAL m with (nolock) on m.ID = o.ITEID
-where o.PRIMARYQTY - isnull(d.done, 0) > 0.0001
+left join altec.MATERIAL m with (nolock) on m.ID = l.ITEID
+where f.DSRID in ($series) and isnull(f.ISCANCELLED, 0) = 0
 "@
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $t = Invoke-ErpSql $q
@@ -1440,7 +1434,7 @@ where o.PRIMARYQTY - isnull(d.done, 0) > 0.0001
       requested = To-Str $r['requested']; po = To-Str $r['po']; kind = To-Str $r['kind']
       partner_code = To-Str $r['partner_code']; partner_name = To-Str $r['partner_name']; country = To-Str $r['country']
       item = To-Str $r['item']; description = To-Str $r['description']
-      qty = $qty; delivered = $del; pending = $(if ($null -ne $qty) { $qty - [double]$(if ($null -ne $del) { $del } else { 0 }) } else { $null })
+      qty = $qty; delivered = $del; pending = (To-Num $r['pending'])
       line_no = To-Str $r['line_no']
     })
   }
