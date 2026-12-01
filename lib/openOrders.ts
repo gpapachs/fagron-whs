@@ -138,7 +138,15 @@ export function sheetToFile(aoa: OOCell[][]): OOFile {
   if (hi < 0) throw new Error("Δεν βρέθηκε γραμμή επικεφαλίδων με «Tradecode» και «Item Code» — είναι το σωστό αρχείο;");
   const headers = aoa[hi].map((v) => str(v));
   const rows = aoa.slice(hi + 1).filter((r) => r.some((v) => v != null && v !== ""));
-  return { headers, rows: rows.map((r) => headers.map((_, i) => (r[i] instanceof Date ? (r[i] as unknown as Date).toLocaleDateString("el-GR") : (r[i] ?? null)))) };
+  return {
+    headers,
+    rows: rows.map((r) =>
+      headers.map((_, i) => {
+        const v = r[i] as unknown;
+        return v instanceof Date ? v.toLocaleDateString("el-GR") : ((v as OOCell) ?? null);
+      })
+    ),
+  };
 }
 
 export const isFlo = (doc: string) => /FLO/.test(doc);
