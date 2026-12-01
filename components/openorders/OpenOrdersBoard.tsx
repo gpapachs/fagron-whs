@@ -1,0 +1,418 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import AppBar from "@/components/AppBar";
+import KpiTiles from "@/components/KpiTiles";
+import LivePill from "@/components/LivePill";
+import { createClient } from "@/lib/supabase/client";
+import { useCoalesced, useWmsLive } from "@/lib/live";
+import { relDate } from "@/lib/format";
+import { displayUser } from "@/lib/users";
+import {
+  evaluateOpenOrders,
+  groupByCustomer,
+  OO_STATE_HINT,
+  OO_STATE_TXT,
+  parseOpenOrders,
+  sheetToFile,
+  wmsDocs,
+  type OOCell,
+  type OOFile,
+  type OOState,
+  type WmsLine,
+} from "@/lib/openOrders";
+
+type Upload = { file_name: string | null; row_count: number; uploaded_by: string | null; uploaded_at: string };
+const LSKEY = "openorders.v1";
+const fq = (n: number | null | undefined) => (n == null ? "" : n.toLocaleString("el-GR", { maximumFractionDigits: 3 }));
+const fdt = (s: string | null) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(2, 4)}` : "");
+
+async function loadWms(docs: string[]): Promise<WmsLine[]> {
+  const sb = createClient();
+  const out: WmsLine[] = [];
+  for (let i = 0; i < docs.length; i += 100) {
+    const { data, error } = await sb
+      .from("wms_orders")
+      .select("doc_type, doc_no, item, qty, init_qty, is_completed, list_no, order_date, collected, collected_by")
+      .in("doc_type", ["SALEXPORTCL", "SALEXPORTLS"])
+      .in("doc_no", docs.slice(i, i + 100))
+      .range(0, 19999);
+    if (error) throw new Error(error.message);
+    for (const r of (data as Record<string, unknown>[]) ?? [])
+      out.push({
+        type: r.doc_type === "SALEXPORTCL" ? "CL" : "LS",
+        doc: String(r.doc_no ?? "").replace(/\s+/g, "").toUpperCase(),
+        item: String(r.item ?? ""),
+        qty: Number(r.qty) || 0,
+        init: Number(r.init_qty) || 0,
+        completed: !!r.is_completed,
+        list_no: String(r.list_no ?? ""),
+        date: (r.order_date as string) ?? null,
+        collected: !!r.collected,
+        collected_by: (r.collected_by as string) || null,
+      });
+  }
+  return out;
+}
+
+async function loadStock(items: string[]): Promise<Map<string, number>> {
+  const sb = createClient();
+  const m = new Map<string, number>();
+  for (let i = 0; i < items.length; i += 150) {
+    const { data, error } = await sb.from("wms_stock_v").select("item, qty").in("item", items.slice(i, i + 150)).gt("qty", 0).range(0, 19999);
+    if (error) throw new Error(error.message);
+    for (const r of (data as { item: string; qty: number }[]) ?? []) m.set(r.item, (m.get(r.item) ?? 0) + (Number(r.qty) || 0));
+  }
+  return m;
+}
+
+export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string | null; role: "admin" | "staff" }) {
+  const [file, setFile] = useState<OOFile | null>(null);
+  const [upload, setUpload] = useState<Upload | null>(null);
+  const [wms, setWms] = useState<WmsLine[]>([]);
+  const [stock, setStock] = useState<Map<string, number>>(new Map());
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [flash, setFlash] = useState(0);
+  const [cust, setCust] = useState("");
+  const [state, setState] = useState<"all" | OOState>("all");
+  const [q, setQ] = useState("");
+  const [flo, setFlo] = useState(false);
+  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    try {
+      const s = JSON.parse(window.localStorage.getItem(LSKEY) ?? "{}");
+      if (typeof s.flo === "boolean") setFlo(s.flo);
+    } catch {
+      /* τίποτα */
+    }
+  }, []);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LSKEY, JSON.stringify({ flo }));
+    } catch {
+      /* τίποτα */
+    }
+  }, [flo]);
+
+  const rows = useMemo(() => {
+    if (!file) return null;
+    try {
+      return parseOpenOrders(file);
+    } catch {
+      return [];
+    }
+  }, [file]);
+
+  const loadAll = useCallback(async () => {
+    setError(null);
+    const { data, error: err } = await createClient().from("open_orders_upload").select("file_name, headers, rows, row_count, uploaded_by, uploaded_at").eq("id", 1).maybeSingle();
+    if (err) {
+      setLoading(false);
+      return setError(`Η λίστα δεν φορτώθηκε: ${err.message}`);
+    }
+    if (!data) {
+      setFile(null);
+      setUpload(null);
+      setLoading(false);
+      return;
+    }
+    const f: OOFile = { headers: (data.headers as string[]) ?? [], rows: (data.rows as OOCell[][]) ?? [] };
+    setUpload({ file_name: data.file_name, row_count: data.row_count, uploaded_by: data.uploaded_by, uploaded_at: data.uploaded_at });
+    let parsed: ReturnType<typeof parseOpenOrders> = [];
+    try {
+      parsed = parseOpenOrders(f);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    const [w, s] = await Promise.allSettled([loadWms(wmsDocs(parsed)), loadStock([...new Set(parsed.map((r) => r.item))])]);
+    if (w.status === "fulfilled") setWms(w.value);
+    else setError(`Οι λίστες του WMS δεν φορτώθηκαν: ${(w.reason as Error).message}`);
+    if (s.status === "fulfilled") setStock(s.value);
+    setFile(f);
+    setLoading(false);
+  }, []);
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  // live: νέες λίστες / συγχρονισμός παραγγελιών του WMS
+  const flush = useCoalesced(async () => {
+    if (!rows) return;
+    try {
+      setWms(await loadWms(wmsDocs(rows)));
+      setFlash((x) => x + 1);
+    } catch {
+      /* επόμενο σήμα */
+    }
+  }, 1500);
+  const live = useWmsLive((sig) => {
+    if (sig.key === "orders" || sig.key === "orders_sync") flush();
+  });
+
+  const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock) : []), [rows, wms, stock]);
+  const base = useMemo(() => evals.filter((e) => flo || e.state !== "flo"), [evals, flo]);
+  const custs = useMemo(() => groupByCustomer(base), [base]);
+  const t = q.trim().toLowerCase();
+  const shown = useMemo(
+    () =>
+      groupByCustomer(
+        base.filter(
+          (e) =>
+            (!cust || e.customer === cust) &&
+            (state === "all" || e.state === state) &&
+            (!t || [e.doc, e.item, e.description, e.customer, e.invoice, ...e.clLists.map((l) => l.list_no)].some((x) => x.toLowerCase().includes(t)))
+        )
+      ),
+    [base, cust, state, t]
+  );
+  const inScope = base.filter((e) => !cust || e.customer === cust);
+  const cnt = (s: OOState) => (s === "flo" ? evals : inScope).filter((e) => e.state === s).length;
+
+  async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    setBusy("upload");
+    setError(null);
+    setNotice(null);
+    try {
+      const XLSX = await import("xlsx");
+      const wb = XLSX.read(await f.arrayBuffer(), { cellDates: true });
+      let parsedFile: OOFile | null = null;
+      for (const n of wb.SheetNames) {
+        try {
+          parsedFile = sheetToFile(XLSX.utils.sheet_to_json<OOCell[]>(wb.Sheets[n], { header: 1, raw: true, defval: null }));
+          break;
+        } catch {
+          /* επόμενο φύλλο */
+        }
+      }
+      if (!parsedFile) throw new Error("Δεν βρέθηκε φύλλο με στήλες «Tradecode» και «Item Code».");
+      const parsed = parseOpenOrders(parsedFile);
+      if (!parsed.length) throw new Error("Δεν βρέθηκαν γραμμές παραγγελιών.");
+      const { error: err } = await createClient()
+        .from("open_orders_upload")
+        .upsert({ id: 1, file_name: f.name, headers: parsedFile.headers, rows: parsedFile.rows, row_count: parsed.length, uploaded_by: userEmail, uploaded_at: new Date().toISOString() });
+      if (err) throw new Error(err.message);
+      setNotice(`Φορτώθηκαν ${parsed.length} γραμμές από ${new Set(parsed.map((r) => r.doc)).size} παραγγελίες (${f.name}).`);
+      setState("all");
+      await loadAll();
+    } catch (er) {
+      setError(`Το Excel δεν φορτώθηκε: ${(er as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function excel() {
+    if (!file) return;
+    setBusy("excel");
+    try {
+      const [XLSX, { openOrdersWorkbook }] = await Promise.all([import("xlsx"), import("@/lib/openOrders")]);
+      const { wb, fileName } = openOrdersWorkbook(XLSX, file, evals, upload?.file_name ?? "open-orders");
+      XLSX.writeFile(wb, fileName);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const toggle = (s: string) =>
+    setClosed((cur) => {
+      const n = new Set(cur);
+      if (n.has(s)) n.delete(s);
+      else n.add(s);
+      return n;
+    });
+
+  return (
+    <>
+      <AppBar email={userEmail} role={role} />
+      <div className="wrap stock">
+        <div className="header">
+          <div className="titleblock">
+            <h1>Open orders ↔ WMS</h1>
+            <p>
+              <LivePill connected={live.connected} lastAt={live.lastAt} flash={flash} /> Οι γραμμές του Excel «Pending orders» συγκρίνονται με τις λίστες του WMS (ίδιος ΠΑΡ +
+              κωδικός): ό,τι δεν έχει πια ανοιχτή ποσότητα στο WMS έχει εκτελεστεί και μπορεί να βγει από τα open orders.
+            </p>
+            {upload && (
+              <p className="dim sh-src">
+                Πηγή: <b>{upload.file_name ?? "Excel"}</b> · {upload.row_count} γραμμές · ανέβασμα {relDate(upload.uploaded_at)}
+                {upload.uploaded_by ? ` · ${displayUser(upload.uploaded_by)}` : ""}
+              </p>
+            )}
+          </div>
+          <div className="st-actions">
+            <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls" hidden onChange={onFile} />
+            <button type="button" className="btn primary" onClick={() => fileRef.current?.click()} disabled={busy === "upload"}>
+              {busy === "upload" ? "Φόρτωση…" : "Ανέβασμα Excel"}
+            </button>
+            <button type="button" className="btn ghost" onClick={excel} disabled={!!busy || !evals.length} title="Οι στήλες του αρχείου + αποτέλεσμα WMS (φύλλα: Εκτελέστηκαν, Όλες, Σύνοψη)">
+              {busy === "excel" ? "Excel…" : "Excel"}
+            </button>
+          </div>
+        </div>
+
+        <div className="st-filters an-filters">
+          <label className="field">
+            Πελάτης
+            <select value={cust} onChange={(e) => setCust(e.target.value)}>
+              <option value="">Όλοι ({custs.length})</option>
+              {custs.map((c) => (
+                <option key={c.customer} value={c.customer}>
+                  {c.customer} ({c.lines.length})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            Αναζήτηση
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ΠΑΡ, κωδικός, περιγραφή, PO, λίστα" />
+          </label>
+          <label className="st-check" title={OO_STATE_HINT.flo}>
+            <input type="checkbox" checked={flo} onChange={(e) => setFlo(e.target.checked)} /> Και οι FLO ({cnt("flo")})
+          </label>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => {
+              setCust("");
+              setState("all");
+              setQ("");
+            }}
+          >
+            Καθαρισμός
+          </button>
+        </div>
+
+        {error && <p className="rp-notice error">{error}</p>}
+        {notice && <p className="rp-notice ok">{notice}</p>}
+        {loading && <p className="rp-hint">Φόρτωση…</p>}
+        {!loading && !file && <p className="rp-hint">Δεν υπάρχει λίστα. Πάτησε «Ανέβασμα Excel» και διάλεξε το «Pending orders».</p>}
+
+        {rows && rows.length > 0 && (
+          <>
+            <KpiTiles
+              active={state}
+              onPick={(k) => setState((cur) => (cur === k ? "all" : (k as OOState)))}
+              items={[
+                { key: "all", label: `Γραμμές · ${shown.length} πελάτες`, value: inScope.length, tone: "neutral" },
+                { key: "done", label: "Εκτελέστηκαν", value: cnt("done"), tone: "blue", hint: OO_STATE_HINT.done },
+                { key: "partial", label: "Μερικώς", value: cnt("partial"), tone: "yellow", hint: OO_STATE_HINT.partial },
+                { key: "open", label: "Ανοιχτές στο WMS", value: cnt("open"), tone: "green", hint: OO_STATE_HINT.open },
+                { key: "missing", label: "Όχι στο WMS", value: cnt("missing"), tone: "red", hint: OO_STATE_HINT.missing },
+              ]}
+            />
+            <div className="an-bar">
+              <span className="dim">{flo ? "Μαζί οι παραγγελίες FLO" : "Χωρίς τις παραγγελίες FLO (εκτός WMS)"}</span>
+              <span className="an-right">
+                <button type="button" className="btn ghost sm" onClick={() => setClosed(new Set())}>
+                  Άνοιγμα όλων
+                </button>
+                <button type="button" className="btn ghost sm" onClick={() => setClosed(new Set(shown.map((c) => c.customer)))}>
+                  Κλείσιμο όλων
+                </button>
+              </span>
+            </div>
+            {!shown.length && <p className="rp-hint">Καμία γραμμή με αυτά τα φίλτρα.</p>}
+            {shown.map((c) => (
+              <section key={c.customer} className={`sh-cust ${c.color}`}>
+                <button type="button" className="sh-head" onClick={() => toggle(c.customer)} aria-expanded={!closed.has(c.customer)}>
+                  <span className="sh-name">
+                    <b>{c.customer}</b> <span className="dim">{new Set(c.lines.map((l) => l.doc)).size} παραγγελίες</span>
+                  </span>
+                  <span className="sh-weeks" />
+                  <span className="sh-counts">
+                    <span className="sh-badge done" title="Εκτελέστηκαν">{c.done}</span>
+                    <span className="sh-badge partial" title="Μερικώς">{c.partial}</span>
+                    <span className="sh-badge ok" title="Ανοιχτές στο WMS">{c.open}</span>
+                    <span className="sh-badge none" title="Όχι στο WMS">{c.missing + c.flo}</span>
+                  </span>
+                  <span className="sh-caret">{closed.has(c.customer) ? "▸" : "▾"}</span>
+                </button>
+                {!closed.has(c.customer) && (
+                  <div className="st-tablewrap">
+                    <table className="st-table st-cards sh-table">
+                      <thead>
+                        <tr>
+                          <th>Ημ/νία</th>
+                          <th>ΠΑΡ / PO</th>
+                          <th>Κωδικός</th>
+                          <th>Περιγραφή</th>
+                          <th className="num">Pending</th>
+                          <th>Κατάσταση</th>
+                          <th>Εκτέλεση WMS</th>
+                          <th className="num">Ανοιχτό WMS</th>
+                          <th className="num">Απόθεμα</th>
+                          <th>Request / σχόλια</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {c.lines.map((l) => (
+                          <tr key={l.idx} className={`sh-row ${l.state === "open" ? "ok" : l.state === "missing" || l.state === "flo" ? "none" : l.state}`}>
+                            <td data-label="Ημ/νία">{l.date}</td>
+                            <td data-label="ΠΑΡ / PO">
+                              {l.doc}
+                              {l.invoice && <div className="dim">{l.invoice}</div>}
+                            </td>
+                            <td data-label="Κωδικός">
+                              <b>{l.item}</b>
+                            </td>
+                            <td data-label="Περιγραφή">{l.description}</td>
+                            <td className="num" data-label="Pending" title={`Ordered ${fq(l.ordered)}`}>
+                              <b>{fq(l.pending)}</b>
+                              {l.ordered != null && l.ordered !== l.pending && <div className="dim">από {fq(l.ordered)}</div>}
+                            </td>
+                            <td data-label="Κατάσταση">
+                              <span className={`sh-state ${l.state === "open" ? "ok" : l.state === "missing" || l.state === "flo" ? "none" : l.state}`} title={OO_STATE_HINT[l.state]}>
+                                {OO_STATE_TXT[l.state]}
+                              </span>
+                              {l.state === "partial" && <div className="dim">εκτελέστηκαν {fq(l.doneQty)}</div>}
+                              {l.note && <div className="dim">{l.note}</div>}
+                            </td>
+                            <td data-label="Εκτέλεση WMS" className="sh-exec">
+                              {l.clLists.slice(0, 4).map((e, i) => (
+                                <div key={i}>
+                                  <b>{e.list_no}</b> · {fq(e.qty)} · {fdt(e.date)}{" "}
+                                  {e.collected ? (
+                                    <span className="sh-col on" title={e.collected_by ? `Συλλογή: ${displayUser(e.collected_by)}` : "Συλλέχθηκε"}>
+                                      ✓ Collected
+                                    </span>
+                                  ) : (
+                                    <span className="sh-col">Not collected</span>
+                                  )}
+                                </div>
+                              ))}
+                              {l.clLists.length > 4 && <div className="dim">+{l.clLists.length - 4} ακόμα</div>}
+                              {!l.clLists.length && <span className="dim">—</span>}
+                            </td>
+                            <td className="num" data-label="Ανοιχτό WMS">
+                              {l.openWms == null ? <span className="dim">—</span> : fq(l.openWms)}
+                            </td>
+                            <td className="num" data-label="Απόθεμα">
+                              {l.state === "flo" ? <span className="dim">—</span> : fq(l.stock)}
+                            </td>
+                            <td data-label="Request / σχόλια" className="sh-notes">
+                              {l.request && <div>Req. {l.request}</div>}
+                              {l.orderStatus && <div className="sh-req">{l.orderStatus}</div>}
+                              {l.comments && <div>{l.comments}</div>}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            ))}
+          </>
+        )}
+      </div>
+    </>
+  );
+}
