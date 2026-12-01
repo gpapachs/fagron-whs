@@ -73,7 +73,7 @@ async function loadWms(docs: string[]): Promise<WmsLine[]> {
   for (let i = 0; i < docs.length; i += 100) {
     const { data, error } = await sb
       .from("wms_orders")
-      .select("doc_type, doc_no, item, qty, init_qty, is_completed, list_no, order_date, collected, collected_by")
+      .select("doc_type, doc_no, item, qty, init_qty, is_completed, wms_status, list_no, order_date, collected, collected_by")
       .in("doc_type", ["SALEXPORTCL", "SALEXPORTLS"])
       .in("doc_no", docs.slice(i, i + 100))
       .range(0, 19999);
@@ -86,6 +86,7 @@ async function loadWms(docs: string[]): Promise<WmsLine[]> {
         qty: Number(r.qty) || 0,
         init: Number(r.init_qty) || 0,
         completed: !!r.is_completed,
+        status: String(r.wms_status ?? ""),
         list_no: String(r.list_no ?? ""),
         date: (r.order_date as string) ?? null,
         collected: !!r.collected,
@@ -447,7 +448,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               <option value="name">Αλφαβητικά</option>
             </select>
           </label>
-          <label className="st-check" title="Οι λίστες SALEXPORTCL που δεν έχουν ολοκληρωθεί (completed) στο WMS δεν μετράνε ως εκτέλεση· η ποσότητά τους μένει ανοιχτή">
+          <label className="st-check" title="Μετράνε ως εκτέλεση μόνο οι λίστες SALEXPORTCL με κατάσταση WMS «completed»· όσες είναι checked ή άλλη κατάσταση δεν μετράνε και η ποσότητά τους μένει ανοιχτή">
             <input type="checkbox" checked={onlyDoneCL} onChange={(e) => setOnlyDoneCL(e.target.checked)} /> Μόνο completed λίστες CL
           </label>
           <label className="st-check" title="Μόνο γραμμές όπου το WMS διαφέρει από το Excel: Εκτελέστηκαν, Μερικώς, Όχι στο WMS">
@@ -601,7 +602,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                             <td data-label="Εκτέλεση WMS" className="sh-exec">
                               {l.clLists.slice(0, 4).map((e, i) => (
                                 <div key={i}>
-                                  <b>{e.list_no}</b> · {fq(e.qty)} · {fdt(e.date)}{" "}
+                                  <b>{e.list_no}</b> · {fq(e.qty)} · {fdt(e.date)}{e.status ? <span className="dim"> · {e.status}</span> : null}{" "}
                                   {e.collected ? (
                                     <span className="sh-col on" title={e.collected_by ? `Συλλογή: ${displayUser(e.collected_by)}` : "Συλλέχθηκε"}>
                                       ✓ Collected
@@ -614,7 +615,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                               {l.clLists.length > 4 && <div className="dim">+{l.clLists.length - 4} ακόμα</div>}
                               {l.clPending.map((e, i) => (
                                 <div key={`p${i}`} className="dim" title="Λίστα CL που δεν είναι completed — δεν μετράει">
-                                  ⏳ {e.list_no} · {fq(e.qty)} · {fdt(e.date)} · σε εξέλιξη
+                                  ⏳ {e.list_no} · {fq(e.qty)} · {fdt(e.date)} · {e.status || "χωρίς κατάσταση"} (δεν μετράει)
                                 </div>
                               ))}
                               {!l.clLists.length && !l.clPending.length && <span className="dim">—</span>}

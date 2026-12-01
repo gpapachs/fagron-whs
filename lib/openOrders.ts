@@ -34,7 +34,7 @@ export type OORow = {
 export type OOCat = "GR" | "EXPORT" | "IMPORT";
 export const OO_CAT_TXT: Record<OOCat, string> = { GR: "Ελλάδα", EXPORT: "Εξαγωγές", IMPORT: "Εισαγωγές" };
 
-export type WmsLine = { type: "CL" | "LS"; doc: string; item: string; qty: number; init: number; completed: boolean; list_no: string; date: string | null; collected: boolean; collected_by: string | null };
+export type WmsLine = { type: "CL" | "LS"; doc: string; item: string; qty: number; init: number; completed: boolean; status: string; list_no: string; date: string | null; collected: boolean; collected_by: string | null };
 
 export type OOState = "done" | "partial" | "open" | "missing" | "flo";
 export const OO_STATE_TXT: Record<OOState, string> = {
@@ -237,8 +237,10 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
     const lines = by.get(k) ?? [];
     if (!lines.length) return { ...base, state: "missing" as const, note: docs.has(r.doc) ? "Ο ΠΑΡ υπάρχει στο WMS, αλλά χωρίς αυτόν τον κωδικό" : "Ο ΠΑΡ δεν υπάρχει στις λίστες του WMS" };
     const allCl = lines.filter((l) => l.type === "CL").sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
-    const cl = opts.onlyCompletedCL ? allCl.filter((l) => l.completed) : allCl;
-    const clPending = opts.onlyCompletedCL ? allCl.filter((l) => !l.completed) : [];
+    // CL «completed» = κατάσταση WMS completed (όχι checked / άλλη)
+    const isDone = (l: WmsLine) => l.status.toLowerCase() === "completed";
+    const cl = opts.onlyCompletedCL ? allCl.filter(isDone) : allCl;
+    const clPending = opts.onlyCompletedCL ? allCl.filter((l) => !isDone(l)) : [];
     const pendingQty = clPending.reduce((s, l) => s + l.qty, 0);
     const ls = lines.filter((l) => l.type === "LS");
     const executed = cl.reduce((s, l) => s + l.qty, 0);
