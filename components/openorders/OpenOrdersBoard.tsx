@@ -89,6 +89,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   const [q, setQ] = useState("");
   const [flo, setFlo] = useState(false);
   const [diffOnly, setDiffOnly] = useState(false);
+  const [missing, setMissing] = useState(true);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const [custSort, setCustSort] = useState<"diff" | "name" | "lines">("diff");
   const [closed, setClosed] = useState<Set<string>>(new Set());
@@ -99,6 +100,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
       const s = JSON.parse(window.localStorage.getItem(LSKEY) ?? "{}");
       if (typeof s.flo === "boolean") setFlo(s.flo);
       if (typeof s.diffOnly === "boolean") setDiffOnly(s.diffOnly);
+      if (typeof s.missing === "boolean") setMissing(s.missing);
       if (s.sort) setSort(s.sort);
       if (s.custSort) setCustSort(s.custSort);
     } catch {
@@ -107,11 +109,11 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   }, []);
   useEffect(() => {
     try {
-      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, sort, custSort }));
+      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort }));
     } catch {
       /* τίποτα */
     }
-  }, [flo, diffOnly, sort, custSort]);
+  }, [flo, diffOnly, missing, sort, custSort]);
 
   const rows = useMemo(() => {
     if (!file) return null;
@@ -169,7 +171,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   });
 
   const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock) : []), [rows, wms, stock]);
-  const base = useMemo(() => evals.filter((e) => (flo || e.state !== "flo") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, diffOnly]);
+  const base = useMemo(() => evals.filter((e) => (flo || e.state !== "flo") && (missing || e.state !== "missing") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, missing, diffOnly]);
   const custs = useMemo(() => groupByCustomer(base), [base]);
   const t = q.trim().toLowerCase();
   const shown = useMemo(() => {
@@ -343,6 +345,9 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
           <label className="st-check" title="Μόνο γραμμές όπου το WMS διαφέρει από το Excel: Εκτελέστηκαν, Μερικώς, Όχι στο WMS">
             <input type="checkbox" checked={diffOnly} onChange={(e) => setDiffOnly(e.target.checked)} /> Μόνο με διαφορά
           </label>
+          <label className="st-check" title={OO_STATE_HINT.missing}>
+            <input type="checkbox" checked={missing} onChange={(e) => setMissing(e.target.checked)} /> Και όσα δεν βρέθηκαν στο WMS ({evals.filter((e) => e.state === "missing").length})
+          </label>
           <label className="st-check" title={OO_STATE_HINT.flo}>
             <input type="checkbox" checked={flo} onChange={(e) => setFlo(e.target.checked)} /> Και οι FLO ({cnt("flo")})
           </label>
@@ -354,6 +359,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               setState("all");
               setQ("");
               setDiffOnly(false);
+              setMissing(true);
               setSort(null);
               setCustSort("diff");
             }}
@@ -383,6 +389,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
             <div className="an-bar">
               <span className="dim">
                 {diffOnly ? "Μόνο γραμμές με διαφορά Excel ↔ WMS · " : ""}
+                {missing ? "" : "Χωρίς όσα δεν βρέθηκαν στο WMS · "}
                 {flo ? "Μαζί οι παραγγελίες FLO" : "Χωρίς τις παραγγελίες FLO (εκτός WMS)"}
                 {sort ? " · ταξινόμηση με κλικ στις επικεφαλίδες" : " · κλικ σε επικεφαλίδα για ταξινόμηση"}
               </span>
