@@ -11,6 +11,7 @@ import { useCoalesced, useWmsLive } from "@/lib/live";
 import { relDate } from "@/lib/format";
 import { displayUser } from "@/lib/users";
 import {
+  erpCat,
   erpToFile,
   evaluateOpenOrders,
   OO_CAT_TXT,
@@ -58,8 +59,8 @@ function byDoc<T extends { doc: string }>(lines: T[]): [string, T[]][] {
   return [...m.entries()];
 }
 type SortKey = "date" | "doc" | "item" | "description" | "pending" | "state" | "exec" | "open" | "stock" | "request";
-const DIFF: OOState[] = ["done", "partial", "missing"];
-const STATE_RANK: Record<OOState, number> = { done: 0, partial: 1, missing: 2, unsynced: 3, open: 4, flo: 5 };
+const DIFF: OOState[] = ["done", "partial", "wmsonly", "missing"];
+const STATE_RANK: Record<OOState, number> = { done: 0, partial: 1, wmsonly: 2, missing: 3, unsynced: 4, open: 5, flo: 6 };
 /** dd/mm/yyyy → yyyymmdd για σύγκριση */
 const dkey = (s: string) => {
   const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
@@ -94,6 +95,38 @@ async function loadWms(docs: string[]): Promise<WmsLine[]> {
         collected: !!r.collected,
         collected_by: (r.collected_by as string) || null,
       });
+  }
+  return out;
+}
+
+/** ανοιχτές γραμμές λιστών SALEXPORTLS του WMS (για όσα είναι ανοιχτά στο WMS αλλά όχι στο ERP) */
+async function loadWmsOpenLs(): Promise<{ doc: string; item: string; qty: number; init: number; customer: string; abroad: boolean; date: string | null; comments: string }[]> {
+  const sb = createClient();
+  const out: { doc: string; item: string; qty: number; init: number; customer: string; abroad: boolean; date: string | null; comments: string }[] = [];
+  const since = new Date(Date.now() - 730 * 86400000).toISOString();
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb
+      .from("wms_orders")
+      .select("id, doc_no, item, qty, init_qty, customer, is_abroad, order_date, comments")
+      .eq("doc_type", "SALEXPORTLS")
+      .eq("is_completed", false)
+      .gt("qty", 0)
+      .gte("order_date", since)
+      .order("id")
+      .range(from, from + 999);
+    if (error) throw new Error(error.message);
+    for (const r of (data as Record<string, unknown>[]) ?? [])
+      out.push({
+        doc: String(r.doc_no ?? "").replace(/\s+/g, "").toUpperCase(),
+        item: String(r.item ?? "").toUpperCase(),
+        qty: Number(r.qty) || 0,
+        init: Number(r.init_qty) || 0,
+        customer: String(r.customer ?? ""),
+        abroad: !!r.is_abroad,
+        date: (r.order_date as string) ?? null,
+        comments: String(r.comments ?? ""),
+      });
+    if (!data || data.length < 1000) break;
   }
   return out;
 }
@@ -192,6 +225,44 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
       setUpload({ file_name: data.file_name, row_count: data.row_count, uploaded_by: data.uploaded_by, uploaded_at: data.uploaded_at });
     } else setUpload(null);
     const erpData = er.status === "fulfilled" ? er.value : { lines: [], at: null };
+    // ανοιχτά στο WMS αλλά χωρίς υπόλοιπο στο ERP → γραμμές «κλειστή στο ERP»
+    if (erpData.lines.length) {
+      try {
+        const open = new Set(erpData.lines.map((l) => `${l.doc}|${(l.item ?? "").toUpperCase()}`));
+        const byName = new Map<string, ErpLine>();
+        for (const l of erpData.lines) if (l.partner_name && !byName.has(l.partner_name)) byName.set(l.partner_name, l);
+        const seen = new Set<string>();
+        let n = -1;
+        for (const w of await loadWmsOpenLs()) {
+          const k = `${w.doc}|${w.item}`;
+          if (!/^00(ΠΑΡ|WOR)/.test(w.doc) || open.has(k) || seen.has(k)) continue;
+          seen.add(k);
+          const same = byName.get(w.customer);
+          erpData.lines.push({
+            line_id: n--,
+            doc: w.doc,
+            series: w.doc.slice(0, 5),
+            doc_date: w.date ? w.date.slice(0, 10) : null,
+            requested: null,
+            po: w.comments || null,
+            kind: "C",
+            partner_code: same?.partner_code ?? "",
+            partner_name: w.customer,
+            country: same?.country ?? null,
+            item: w.item,
+            description: null,
+            qty: w.init || null,
+            delivered: null,
+            pending: 0,
+            line_no: null,
+            closed: true,
+            cat: same ? erpCat(same.kind, same.partner_code) : w.abroad ? "EXPORT" : "GR",
+          });
+        }
+      } catch (e) {
+        setError(`Ανοιχτές λίστες WMS: ${(e as Error).message}`);
+      }
+    }
     if (er.status === "rejected") setError(`Οι παραγγελίες του ERP δεν φορτώθηκαν: ${(er.reason as Error).message}`);
     // όλα τα ΠΑΡ / κωδικοί και των δύο πηγών, για να αλλάζει η πηγή χωρίς νέο φόρτωμα
     const parsed: ReturnType<typeof parseOpenOrders> = [];
@@ -472,7 +543,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               name: c.customer,
               code: c.lines[0]?.partnerCode ?? "",
               lines: c.lines.length,
-              diff: c.done + c.partial + c.missing,
+              diff: c.done + c.partial + c.wmsonly + c.missing,
             }))}
             selected={selSet}
             onChange={setSelSet}
@@ -575,6 +646,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                 { key: "all", label: `Γραμμές · ${shown.length} πελάτες`, value: inScope.length, tone: "neutral" },
                 { key: "done", label: "Εκτελέστηκαν", value: cnt("done"), tone: "blue", hint: OO_STATE_HINT.done },
                 { key: "partial", label: "Μερικώς", value: cnt("partial"), tone: "yellow", hint: OO_STATE_HINT.partial },
+                { key: "wmsonly", label: "Κλειστές ERP · ανοιχτές WMS", value: cnt("wmsonly"), tone: "orange", hint: OO_STATE_HINT.wmsonly },
                 { key: "unsynced", label: "Όχι συγχρονισμένες", value: cnt("unsynced"), tone: "neutral", hint: OO_STATE_HINT.unsynced },
                 { key: "open", label: "Ανοιχτές στο WMS", value: cnt("open"), tone: "green", hint: OO_STATE_HINT.open },
                 { key: "missing", label: "Όχι στο WMS", value: cnt("missing"), tone: "red", hint: OO_STATE_HINT.missing },
@@ -612,6 +684,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                   <span className="sh-counts">
                     <span className="sh-badge done" title="Εκτελέστηκαν">{c.done}</span>
                     <span className="sh-badge partial" title="Μερικώς">{c.partial}</span>
+                    {c.wmsonly ? <span className="sh-badge wmsonly" title="Κλειστές ERP · ανοιχτές WMS">{c.wmsonly}</span> : null}
                     {c.unsynced ? <span className="sh-badge unsynced" title="Όχι συγχρονισμένες">{c.unsynced}</span> : null}
                     <span className="sh-badge ok" title="Ανοιχτές στο WMS">{c.open}</span>
                     <span className="sh-badge none" title="Όχι στο WMS">{c.missing + c.flo}</span>
@@ -647,7 +720,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                             {dl[0].request && <span> · Req. {dl[0].request}</span>}
                             <span className="oo-doccnt">
                               {dl.length} {dl.length === 1 ? "γραμμή" : "γραμμές"}
-                              {(["done", "partial", "unsynced", "open", "missing", "flo"] as OOState[]).map((k) => {
+                              {(["done", "partial", "wmsonly", "unsynced", "open", "missing", "flo"] as OOState[]).map((k) => {
                                 const n = dl.filter((l) => l.state === k).length;
                                 return n ? (
                                   <span key={k} className={`sh-badge ${k === "open" ? "ok" : k === "missing" || k === "flo" ? "none" : k}`} title={OO_STATE_TXT[k]}>

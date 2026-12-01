@@ -1818,3 +1818,4 @@ input:disabled { opacity: .75; }
 .oo-plan { font-size: 12px; white-space: nowrap; }
 .oo-plan .done { color: var(--free, #15803d); }
 .oo-plan-st { font-weight: 700; color: #a16207; }
+.sh-badge.wmsonly, .sh-state.wmsonly { background: rgba(234, 88, 12, 0.14); color: #c2410c; }

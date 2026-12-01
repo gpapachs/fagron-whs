@@ -30,6 +30,8 @@ export type OORow = {
   cat: OOCat | "";
   partnerCode: string;
   country: string;
+  /** ERP: η γραμμή δεν είναι ανοιχτή στο ERP (ήρθε μόνο από ανοιχτή λίστα του WMS) */
+  erpClosed: boolean;
   raw: OOCell[];
 };
 
@@ -38,11 +40,12 @@ export const OO_CAT_TXT: Record<OOCat, string> = { GR: "Ελλάδα", EXPORT: "
 
 export type WmsLine = { type: "CL" | "LS"; doc: string; item: string; qty: number; init: number; completed: boolean; status: string; synced: boolean | null; list_no: string; date: string | null; collected: boolean; collected_by: string | null };
 
-export type OOState = "done" | "partial" | "unsynced" | "open" | "missing" | "flo";
+export type OOState = "done" | "partial" | "wmsonly" | "unsynced" | "open" | "missing" | "flo";
 export const OO_STATE_TXT: Record<OOState, string> = {
   done: "Εκτελέστηκε",
   partial: "Μερικώς",
   unsynced: "Εκτελέστηκε · όχι συγχρονισμένη",
+  wmsonly: "Κλειστή στο ERP · ανοιχτή στο WMS",
   open: "Ανοιχτή στο WMS",
   missing: "Όχι στο WMS",
   flo: "Εκτός WMS",
@@ -50,6 +53,7 @@ export const OO_STATE_TXT: Record<OOState, string> = {
 export const OO_STATE_HINT: Record<OOState, string> = {
   done: "Το WMS δεν έχει πια ανοιχτή ποσότητα για τον ΠΑΡ/κωδικό (εκτελεσμένη λίστα CL) — να βγει από τα open orders",
   partial: "Εκτελέστηκε μέρος: το ανοιχτό υπόλοιπο στο WMS είναι μικρότερο από το Pending του Excel",
+  wmsonly: "Το ERP δεν έχει υπόλοιπο για τον ΠΑΡ/κωδικό, αλλά στο WMS η λίστα (SALEXPORTLS) έχει ακόμα ανοιχτή ποσότητα",
   unsynced: "Εκτελέστηκε στο WMS με λίστα SALEXPORTCL που δεν έχει συγχρονιστεί ακόμα στο ERP — αναμενόμενη διαφορά, δεν μετράει",
   open: "Το WMS έχει ακόμα ανοιχτή όλη την ποσότητα — συμφωνεί με το Excel",
   missing: "Ο ΠΑΡ ή ο κωδικός δεν βρέθηκε στις λίστες του WMS",
@@ -125,6 +129,7 @@ export function parseOpenOrders(file: OOFile): OORow[] {
     cat: col("category"),
     partnerCode: col("partner code"),
     country: col("country"),
+    erpClosed: col("erp closed"),
   };
   if (c.doc < 0 || c.item < 0) throw new Error("Δεν βρέθηκαν οι στήλες «Tradecode» και «Item Code».");
   const g = (r: OOCell[], i: number) => (i >= 0 ? r[i] : null);
@@ -151,6 +156,7 @@ export function parseOpenOrders(file: OOFile): OORow[] {
       cat: (["GR", "EXPORT", "IMPORT"].includes(str(g(r, c.cat))) ? str(g(r, c.cat)) : "") as OOCat | "",
       partnerCode: str(g(r, c.partnerCode)),
       country: str(g(r, c.country)),
+      erpClosed: str(g(r, c.erpClosed)) === "1",
       raw: r,
     }))
     .filter((r) => r.doc && r.item);
@@ -195,10 +201,13 @@ export type ErpLine = {
   delivered: number | null;
   pending: number | null;
   line_no: number | null;
+  /** γραμμές από ανοιχτές λίστες WMS που δεν είναι ανοιχτές στο ERP */
+  closed?: boolean;
+  cat?: OOCat;
 };
 /** Πελάτες με κωδικό 00* = Ελλάδα, οι υπόλοιποι εξαγωγές· παραγγελίες σε προμηθευτές = εισαγωγές */
 export const erpCat = (kind: string | null, code: string | null): OOCat => (kind === "S" ? "IMPORT" : /^00/.test((code ?? "").trim()) ? "GR" : "EXPORT");
-export const ERP_HEADERS = ["Date", "Tradecode", "Series", "Category", "Partner code", "Customer", "Country", "Relative Invoice", "Item Code", "Item Description", "Qty Ordered", "Qty Delivered", "Qty Pending", "Request Date"];
+export const ERP_HEADERS = ["Date", "Tradecode", "Series", "Category", "Partner code", "Customer", "Country", "Relative Invoice", "Item Code", "Item Description", "Qty Ordered", "Qty Delivered", "Qty Pending", "Request Date", "ERP closed"];
 export function erpToFile(lines: ErpLine[]): OOFile {
   const sorted = [...lines].sort((a, b) => (b.doc_date ?? "").localeCompare(a.doc_date ?? "") || a.doc.localeCompare(b.doc) || (a.line_no ?? 0) - (b.line_no ?? 0));
   return {
@@ -207,7 +216,7 @@ export function erpToFile(lines: ErpLine[]): OOFile {
       l.doc_date ? l.doc_date.split("-").reverse().join("/") : "",
       l.doc,
       l.series ?? "",
-      erpCat(l.kind, l.partner_code),
+      l.cat ?? erpCat(l.kind, l.partner_code),
       l.partner_code ?? "",
       l.partner_name ?? "",
       l.country ?? "",
@@ -218,6 +227,7 @@ export function erpToFile(lines: ErpLine[]): OOFile {
       l.delivered,
       l.pending,
       l.requested ?? "",
+      l.closed ? "1" : "",
     ]),
   };
 }
@@ -241,6 +251,11 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
     if (noWms(r)) return { ...base, state: "flo" as const };
     const k = `${r.doc}|${r.item}`;
     const lines = by.get(k) ?? [];
+    if (r.erpClosed) {
+      const ls = lines.filter((l) => l.type === "LS" && !l.completed);
+      const openW = ls.reduce((s, l) => s + l.qty, 0);
+      return { ...base, state: "wmsonly" as const, openWms: openW, note: `Υπόλοιπο ERP 0 · WMS ${openW.toLocaleString("el-GR")} (${ls.map((l) => l.list_no).join(", ")})` };
+    }
     if (!lines.length) return { ...base, state: "missing" as const, note: docs.has(r.doc) ? "Ο ΠΑΡ υπάρχει στο WMS, αλλά χωρίς αυτόν τον κωδικό" : "Ο ΠΑΡ δεν υπάρχει στις λίστες του WMS" };
     const allCl = lines.filter((l) => l.type === "CL").sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
     // CL «completed» = κατάσταση WMS completed (όχι checked / άλλη)
@@ -283,7 +298,7 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
   });
 }
 
-export type OOCustomer = { customer: string; lines: OOEval[]; done: number; partial: number; unsynced: number; open: number; missing: number; flo: number; color: string };
+export type OOCustomer = { customer: string; lines: OOEval[]; done: number; partial: number; wmsonly: number; unsynced: number; open: number; missing: number; flo: number; color: string };
 export function groupByCustomer(ev: OOEval[]): OOCustomer[] {
   const m = new Map<string, OOEval[]>();
   for (const e of ev) m.set(e.customer || "—", [...(m.get(e.customer || "—") ?? []), e]);
@@ -298,13 +313,14 @@ export function groupByCustomer(ev: OOEval[]): OOCustomer[] {
         done,
         partial,
         unsynced: n("unsynced"),
+        wmsonly: n("wmsonly"),
         open: n("open"),
         missing: n("missing"),
         flo: n("flo"),
-        color: done ? "blue" : partial ? "yellow" : n("missing") ? "red" : "green",
+        color: done ? "blue" : partial || n("wmsonly") ? "yellow" : n("missing") ? "red" : "green",
       };
     })
-    .sort((a, b) => b.done + b.partial - (a.done + a.partial) || b.lines.length - a.lines.length || a.customer.localeCompare(b.customer));
+    .sort((a, b) => b.done + b.partial + b.wmsonly - (a.done + a.partial + a.wmsonly) || b.lines.length - a.lines.length || a.customer.localeCompare(b.customer));
 }
 
 // ------------------------------------------------------------------ Excel εξαγωγή: οι στήλες του αρχείου + αποτέλεσμα WMS
@@ -338,6 +354,7 @@ export function openOrdersWorkbook(XLSX: Any, file: OOFile, ev: OOEval[], fileNa
     XLSX.utils.book_append_sheet(wb, ws, name);
   };
   add("Εκτελέστηκαν", ev.filter((e) => e.state === "done" || e.state === "partial"));
+  if (ev.some((e) => e.state === "wmsonly")) add("Κλειστές ERP-ανοιχτές WMS", ev.filter((e) => e.state === "wmsonly"));
   add("Όλες", ev);
   const custs = groupByCustomer(ev);
   const sum = XLSX.utils.aoa_to_sheet([
