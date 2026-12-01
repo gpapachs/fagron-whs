@@ -16,6 +16,8 @@ export type OORow = {
   description: string;
   ordered: number | null;
   pending: number | null;
+  /** ERP: ποσότητα σε ΠΩΛ συνδεδεμένα στη γραμμή */
+  delivered: number | null;
   totalKg: number | null;
   avail: string; // στήλη status του Excel (Available / Unavailable)
   request: string;
@@ -109,6 +111,7 @@ export function parseOpenOrders(file: OOFile): OORow[] {
     description: col("item description", "περιγραφη"),
     ordered: col("qty ordered"),
     pending: col("qty pending", "pending"),
+    delivered: col("qty delivered"),
     totalKg: col("total (kg or l)", "total"),
     avail: col("status"),
     request: col("request date"),
@@ -134,6 +137,7 @@ export function parseOpenOrders(file: OOFile): OORow[] {
       description: str(g(r, c.description)),
       ordered: numv(g(r, c.ordered)),
       pending: numv(g(r, c.pending)),
+      delivered: numv(g(r, c.delivered)),
       totalKg: numv(g(r, c.totalKg)),
       avail: str(g(r, c.avail)),
       request: str(g(r, c.request)),
@@ -264,7 +268,11 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
       doneQty = pend - openLeft;
     } else state = "open";
     used.set(k, prev + Math.min(pend, openLeft ?? pend));
-    const note = state === "done" && !cl.length ? "Η γραμμή έκλεισε στο WMS χωρίς εκτελεσμένη λίστα" : "";
+    const notes: string[] = [];
+    if (state === "done" && !cl.length) notes.push("Η γραμμή έκλεισε στο WMS χωρίς εκτελεσμένη λίστα");
+    if (r.cat && r.ordered != null && r.delivered != null && r.pending != null && r.ordered - r.delivered + 1e-9 < r.pending)
+      notes.push(`ERP: υπάρχει ΠΩΛ για ${r.delivered.toLocaleString("el-GR")} αλλά η εκκρεμότητα του ΠΑΡ δεν μειώθηκε`);
+    const note = notes.join(" · ");
     return { ...base, state, executed, openWms, doneQty, clLists: cl, clPending, note: clPending.length ? [note, `${clPending.length} λίστα(ες) CL σε εξέλιξη δεν μετράνε`].filter(Boolean).join(" · ") : note };
   });
 }

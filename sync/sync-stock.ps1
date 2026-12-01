@@ -1413,7 +1413,7 @@ d as (
   group by c.RELSTLID
 ),
 x as (
-  -- εκκρεμότητα = η μικρότερη από ITEMTRANSEST και (ποσότητα − ό,τι μετασχηματίστηκε): πιάνει και ΠΩΛ που δεν μείωσαν την εκκρεμότητα
+  -- υπόλοιπο = ITEMTRANSEST όπως το δείχνει το Atlantis (χωρίς διόρθωση)· delivered = ΠΩΛ συνδεδεμένα στη γραμμή, για εντοπισμό διαφορών
   select e.STLID, e.pend, isnull(d.done, 0) as done
   from e left join d on d.RELSTLID = e.STLID
 )
@@ -1422,8 +1422,7 @@ select l.ID as line_id, f.ID as ftr_id, f.TRADECODE as doc, ds.CODE as series, f
        case when f.CUSID is not null then 'C' when f.SUPID is not null then 'S' else '' end as kind,
        coalesce(c.CODE, s.CODE) as partner_code, coalesce(c.NAME, s.NAME) as partner_name, cn.CODE as country,
        m.CODE as item, m.DESCRIPTION as description, l.PRIMARYQTY as qty,
-       x.done as delivered, x.pend as est_pending,
-       case when isnull(l.PRIMARYQTY, 0) - x.done < x.pend then isnull(l.PRIMARYQTY, 0) - x.done else x.pend end as pending, l.LINENUM as line_no
+       x.done as delivered, x.pend as pending, l.LINENUM as line_no
 from x
 join altec.STORETRADELINES l with (nolock) on l.ID = x.STLID
 join altec.FINTRADE f with (nolock) on f.ID = l.FTRID
@@ -1433,7 +1432,6 @@ left join altec.SUPPLIER s with (nolock) on s.ID = f.SUPID
 left join altec.COUNTRY cn with (nolock) on cn.CODEID = c.CNTID
 left join altec.MATERIAL m with (nolock) on m.ID = l.ITEID
 where f.DSRID in ($series) and isnull(f.ISCANCELLED, 0) = 0
-  and (case when isnull(l.PRIMARYQTY, 0) - x.done < x.pend then isnull(l.PRIMARYQTY, 0) - x.done else x.pend end) > 0.0001
 "@
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $t = Invoke-ErpSql $q
