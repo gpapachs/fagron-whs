@@ -1813,3 +1813,5 @@ input:disabled { opacity: .75; }
 .oo-pick-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oo-pick-diff { color: var(--accent, #CE302C); }
 .oo-pick-msg { margin: 0; font-size: 12px; }
+.sh-badge.unsynced, .sh-state.unsynced { background: rgba(100, 116, 139, 0.15); color: #475569; }
+.oo-unsync { color: #b45309; font-weight: 700; }

@@ -36,12 +36,13 @@ export type OORow = {
 export type OOCat = "GR" | "EXPORT" | "IMPORT";
 export const OO_CAT_TXT: Record<OOCat, string> = { GR: "Ελλάδα", EXPORT: "Εξαγωγές", IMPORT: "Εισαγωγές" };
 
-export type WmsLine = { type: "CL" | "LS"; doc: string; item: string; qty: number; init: number; completed: boolean; status: string; list_no: string; date: string | null; collected: boolean; collected_by: string | null };
+export type WmsLine = { type: "CL" | "LS"; doc: string; item: string; qty: number; init: number; completed: boolean; status: string; synced: boolean | null; list_no: string; date: string | null; collected: boolean; collected_by: string | null };
 
-export type OOState = "done" | "partial" | "open" | "missing" | "flo";
+export type OOState = "done" | "partial" | "unsynced" | "open" | "missing" | "flo";
 export const OO_STATE_TXT: Record<OOState, string> = {
   done: "Εκτελέστηκε",
   partial: "Μερικώς",
+  unsynced: "Εκτελέστηκε · όχι συγχρονισμένη",
   open: "Ανοιχτή στο WMS",
   missing: "Όχι στο WMS",
   flo: "Εκτός WMS",
@@ -49,6 +50,7 @@ export const OO_STATE_TXT: Record<OOState, string> = {
 export const OO_STATE_HINT: Record<OOState, string> = {
   done: "Το WMS δεν έχει πια ανοιχτή ποσότητα για τον ΠΑΡ/κωδικό (εκτελεσμένη λίστα CL) — να βγει από τα open orders",
   partial: "Εκτελέστηκε μέρος: το ανοιχτό υπόλοιπο στο WMS είναι μικρότερο από το Pending του Excel",
+  unsynced: "Εκτελέστηκε στο WMS με λίστα SALEXPORTCL που δεν έχει συγχρονιστεί ακόμα στο ERP — αναμενόμενη διαφορά, δεν μετράει",
   open: "Το WMS έχει ακόμα ανοιχτή όλη την ποσότητα — συμφωνεί με το Excel",
   missing: "Ο ΠΑΡ ή ο κωδικός δεν βρέθηκε στις λίστες του WMS",
   flo: "Παραγγελίες FLO (εσωτερικές) και παραγγελίες σε προμηθευτές (εισαγωγές) δεν περνούν από τις λίστες πωλήσεων του WMS",
@@ -221,7 +223,7 @@ export function erpToFile(lines: ErpLine[]): OOFile {
 }
 
 /** opts.onlyCompletedCL: οι λίστες SALEXPORTCL που δεν είναι completed δεν μετράνε ως εκτέλεση (η ποσότητά τους μένει ανοιχτή) */
-export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: Map<string, number>, opts: { onlyCompletedCL?: boolean } = {}): OOEval[] {
+export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: Map<string, number>, opts: { onlyCompletedCL?: boolean; unsyncedNotDiff?: boolean } = {}): OOEval[] {
   const by = new Map<string, WmsLine[]>();
   const docs = new Set<string>();
   for (const w of wms) {
@@ -268,7 +270,11 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
       doneQty = pend - openLeft;
     } else state = "open";
     used.set(k, prev + Math.min(pend, openLeft ?? pend));
+    // εκτέλεση με λίστα CL που δεν έχει συγχρονιστεί στο ERP: όχι διαφορά (το ERP δεν έχει ενημερωθεί ακόμα)
+    const unsyncedCl = allCl.filter((l) => l.synced === false);
+    if (opts.unsyncedNotDiff !== false && (state === "done" || state === "partial") && unsyncedCl.length) state = "unsynced";
     const notes: string[] = [];
+    if (unsyncedCl.length) notes.push(`${unsyncedCl.length === 1 ? "Λίστα" : "Λίστες"} ${unsyncedCl.map((l) => l.list_no).join(", ")} όχι συγχρονισμένη στο ERP`);
     if (state === "done" && !cl.length) notes.push("Η γραμμή έκλεισε στο WMS χωρίς εκτελεσμένη λίστα");
     if (r.cat && r.ordered != null && r.delivered != null && r.pending != null && r.ordered - r.delivered + 1e-9 < r.pending)
       notes.push(`ERP: υπάρχει ΠΩΛ για ${r.delivered.toLocaleString("el-GR")} αλλά η εκκρεμότητα του ΠΑΡ δεν μειώθηκε`);
@@ -277,7 +283,7 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
   });
 }
 
-export type OOCustomer = { customer: string; lines: OOEval[]; done: number; partial: number; open: number; missing: number; flo: number; color: string };
+export type OOCustomer = { customer: string; lines: OOEval[]; done: number; partial: number; unsynced: number; open: number; missing: number; flo: number; color: string };
 export function groupByCustomer(ev: OOEval[]): OOCustomer[] {
   const m = new Map<string, OOEval[]>();
   for (const e of ev) m.set(e.customer || "—", [...(m.get(e.customer || "—") ?? []), e]);
@@ -291,6 +297,7 @@ export function groupByCustomer(ev: OOEval[]): OOCustomer[] {
         lines,
         done,
         partial,
+        unsynced: n("unsynced"),
         open: n("open"),
         missing: n("missing"),
         flo: n("flo"),
@@ -313,7 +320,7 @@ export function openOrdersWorkbook(XLSX: Any, file: OOFile, ev: OOEval[], fileNa
     ...list.map((e) => [
       ...file.headers.map((_, i) => e.raw[i] ?? ""),
       OO_STATE_TXT[e.state],
-      e.state === "done" || e.state === "partial" ? e.doneQty : "",
+      e.state === "done" || e.state === "partial" || e.state === "unsynced" ? e.doneQty : "",
       e.openWms ?? "",
       e.clLists.map((l) => `${l.list_no} · ${q(l.qty)} · ${d8(l.date)}${l.collected ? " · collected" : ""}`).join(" | "),
       e.state === "flo" ? "" : e.stock,
@@ -333,8 +340,8 @@ export function openOrdersWorkbook(XLSX: Any, file: OOFile, ev: OOEval[], fileNa
   add("Όλες", ev);
   const custs = groupByCustomer(ev);
   const sum = XLSX.utils.aoa_to_sheet([
-    ["Πελάτης", "Γραμμές", "Εκτελέστηκαν", "Μερικώς", "Ανοιχτές στο WMS", "Όχι στο WMS", "FLO"],
-    ...custs.map((c) => [c.customer, c.lines.length, c.done, c.partial, c.open, c.missing, c.flo]),
+    ["Πελάτης", "Γραμμές", "Εκτελέστηκαν", "Μερικώς", "Όχι συγχρονισμένες", "Ανοιχτές στο WMS", "Όχι στο WMS", "Εκτός WMS"],
+    ...custs.map((c) => [c.customer, c.lines.length, c.done, c.partial, c.unsynced, c.open, c.missing, c.flo]),
   ]);
   sum["!cols"] = [{ wch: 40 }, { wch: 9 }, { wch: 12 }, { wch: 9 }, { wch: 15 }, { wch: 12 }, { wch: 7 }];
   XLSX.utils.book_append_sheet(wb, sum, "Σύνοψη");

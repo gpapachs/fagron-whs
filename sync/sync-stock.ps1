@@ -1086,6 +1086,7 @@ function Run-Live {
     try { Send-Outbox } catch { Log ("Live (email): " + $_) }
     try { Sync-Partners } catch { Log ("Live (πελάτες / προμηθευτές): " + $_) }
     try { Sync-ErpOrders } catch { Log ("Live (ERP παραγγελίες): " + $_) }
+    try { Sync-ClStatus } catch { Log ("Live (κατάσταση CL): " + $_) }
     # κάθε ~2 λεπτά: λίστες ανοιχτές στην εφαρμογή που ολοκληρώθηκαν στο WMS
     $cycle++
     if ($cycle % [math]::Max(1, [int](120 / $secs)) -eq 0) { try { Refresh-Completed 'SALEXPORTLS' } catch { Log ("Live (ολοκληρωμένες): " + $_) } }
@@ -1178,7 +1179,8 @@ select cast(d.ID as varchar(30)) as id, cast(m.ID as varchar(30)) as order_id, c
        coalesce(nullif(ltrim(rtrim(m.zprocessedby)), ''), us.Descr) as picker,
        ltrim(rtrim(isnull(m.Comments, '') + case when ltrim(rtrim(isnull(m.Comments2, ''))) <> '' then ' · ' + ltrim(rtrim(m.Comments2)) else '' end)) as comments,
        cast(isnull(m.isNowCollecting, 0) as int) as is_collecting,
-       cast(isnull(m.isCompleted, 0) as int) as is_completed, cast(isnull(m.isStrictOrderCollection, 0) as int) as is_strict
+       cast(isnull(m.isCompleted, 0) as int) as is_completed, cast(isnull(m.isStrictOrderCollection, 0) as int) as is_strict,
+       cast(isnull(m.isSynced, 0) as int) as is_synced
 from dbo.ms_Invoicem m
 join dbo.ms_InvType t on t.ID = m.InvTypeId and t.Code = '$code'
 join dbo.ms_Invoiced d on d.InvoicemId = m.ID
@@ -1215,7 +1217,7 @@ function Convert-Orders($t) {
       is_completed = ((To-Num $r['is_completed']) -eq 1); is_strict = ((To-Num $r['is_strict']) -eq 1)
       customer_city = To-Str $r['customer_city']; customer_zip = To-Str $r['customer_zip']; customer_vat = To-Str $r['customer_vat']
       is_abroad = (Test-Abroad (To-Str $r['customer_vat']) (To-Str $r['customer_zip'])); comments = To-Str $r['comments']
-      is_collecting = ((To-Num $r['is_collecting']) -eq 1)
+      is_collecting = ((To-Num $r['is_collecting']) -eq 1); is_synced = ((To-Num $r['is_synced']) -eq 1)
     })
   }
   return ,$rows
@@ -1339,6 +1341,33 @@ function Sync-Orders([string]$code = 'SALEXPORTCL') {
   if ($rows.Count) { try { [void](Sb-Request 'POST' '/rest/v1/rpc/wms_signal' @{ p_key = 'orders_sync'; p_n = $rows.Count }) } catch {} }
 }
 
+
+
+# Κατάσταση λιστών ελέγχου (SALEXPORTCL): συγχρονισμένη στο ERP (isSynced) / ολοκληρωμένη / ελεγμένη.
+# Ελαφρύ (μόνο κεφαλίδες, 120 ημέρες)· στέλνει μόνο όταν αλλάξει κάτι.
+$script:ClStatusSig = $null; $script:ClStatusAt = $null
+function Sync-ClStatus([switch]$force) {
+  if (-not $force -and $script:ClStatusAt -and ((Get-Date) - $script:ClStatusAt).TotalSeconds -lt 30) { return }
+  $script:ClStatusAt = Get-Date
+  $t = Invoke-Sql @"
+select cast(m.ID as varchar(30)) as order_id, cast(isnull(m.isSynced, 0) as int) as is_synced, cast(isnull(m.isCompleted, 0) as int) as is_completed,
+       case when m.isChecked = 1 then 'checked' when m.isCompleted = 1 then 'completed' else '' end as wms_status
+from dbo.ms_Invoicem m
+join dbo.ms_InvType t on t.ID = m.InvTypeId and t.Code = 'SALEXPORTCL'
+where m.RecDate >= dateadd(day, -120, getdate())
+"@
+  $rows = New-Object Collections.ArrayList
+  foreach ($r in $t.Rows) { [void]$rows.Add(@{ order_id = To-Str $r['order_id']; is_synced = ((To-Num $r['is_synced']) -eq 1); is_completed = ((To-Num $r['is_completed']) -eq 1); wms_status = To-Str $r['wms_status'] }) }
+  $sig = ($rows | ForEach-Object { "$($_.order_id):$([int]$_.is_synced)$([int]$_.is_completed)$($_.wms_status)" }) -join ','
+  if (-not $force -and $sig -eq $script:ClStatusSig) { return }
+  $n = 0
+  for ($i = 0; $i -lt $rows.Count; $i += 3000) {
+    $chunk = $rows.GetRange($i, [math]::Min(3000, $rows.Count - $i)).ToArray()
+    $n += [int](Sb-Request 'POST' '/rest/v1/rpc/wms_orders_status' @{ p_rows = [object[]]$chunk })
+  }
+  $script:ClStatusSig = $sig
+  if ($n) { Log ("Λίστες ελέγχου (CL): {0} γραμμές άλλαξαν κατάσταση (συγχρονισμένη / ολοκληρωμένη)" -f $n) }
+}
 
 # ------------------------------------------------------------------ ERP (Atlantis): ανοιχτές παραγγελίες
 # ΜΟΝΟ ανάγνωση (SELECT) από τη βάση του ERP. Ρυθμίσεις ERP_SQL_* στο rythmiseis.txt (χωρίς αυτές παραλείπεται).
@@ -1549,6 +1578,7 @@ try { Sync-Positions } catch { Log ("Θέσεις WMS: " + $_) }
 try { Sync-LotReceipts } catch { Log ("Εισαγωγές παρτίδων: " + $_) }
 try { Sync-Partners } catch { Log ("Πελάτες / προμηθευτές: " + $_) }
 try { Sync-ErpOrders } catch { Log ("ERP παραγγελίες: " + $_) }
+try { Sync-ClStatus -force } catch { Log ("Κατάσταση CL: " + $_) }
 Send-RelocationReport
 try { Send-Outbox } catch { Log ("Email: " + $_) }
 foreach ($oc in 'SALEXPORTCL', 'SALEXPORTLS') { try { Sync-Orders $oc } catch { Log ("Orders $($oc): " + $_) } }

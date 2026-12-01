@@ -73,7 +73,7 @@ async function loadWms(docs: string[]): Promise<WmsLine[]> {
   for (let i = 0; i < docs.length; i += 100) {
     const { data, error } = await sb
       .from("wms_orders")
-      .select("doc_type, doc_no, item, qty, init_qty, is_completed, wms_status, list_no, order_date, collected, collected_by")
+      .select("doc_type, doc_no, item, qty, init_qty, is_completed, wms_status, is_synced, list_no, order_date, collected, collected_by")
       .in("doc_type", ["SALEXPORTCL", "SALEXPORTLS"])
       .in("doc_no", docs.slice(i, i + 100))
       .range(0, 19999);
@@ -87,6 +87,7 @@ async function loadWms(docs: string[]): Promise<WmsLine[]> {
         init: Number(r.init_qty) || 0,
         completed: !!r.is_completed,
         status: String(r.wms_status ?? ""),
+        synced: r.is_synced == null ? null : !!r.is_synced,
         list_no: String(r.list_no ?? ""),
         date: (r.order_date as string) ?? null,
         collected: !!r.collected,
@@ -127,7 +128,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   const [diffOnly, setDiffOnly] = useState(false);
   const [missing, setMissing] = useState(true);
   const [selSet, setSelSet] = useState<Set<string>>(new Set());
-  const [onlyDoneCL, setOnlyDoneCL] = useState(false);
+  const [unsyncedOk, setUnsyncedOk] = useState(true);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const [custSort, setCustSort] = useState<"diff" | "name" | "lines">("diff");
   const [closed, setClosed] = useState<Set<string>>(new Set());
@@ -141,7 +142,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
       if (s.cat) setCat(s.cat);
       if (typeof s.diffOnly === "boolean") setDiffOnly(s.diffOnly);
       if (typeof s.missing === "boolean") setMissing(s.missing);
-      if (typeof s.onlyDoneCL === "boolean") setOnlyDoneCL(s.onlyDoneCL);
+      if (typeof s.unsyncedOk === "boolean") setUnsyncedOk(s.unsyncedOk);
       if (Array.isArray(s.sel)) setSelSet(new Set(s.sel));
       if (s.sort) setSort(s.sort);
       if (s.custSort) setCustSort(s.custSort);
@@ -151,11 +152,11 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   }, []);
   useEffect(() => {
     try {
-      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort, source, cat, onlyDoneCL, sel: [...selSet] }));
+      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort, source, cat, unsyncedOk, sel: [...selSet] }));
     } catch {
       /* τίποτα */
     }
-  }, [flo, diffOnly, missing, sort, custSort, source, cat, onlyDoneCL, selSet]);
+  }, [flo, diffOnly, missing, sort, custSort, source, cat, unsyncedOk, selSet]);
 
   const erpFile = useMemo(() => (erp && erp.lines.length ? erpToFile(erp.lines) : null), [erp]);
   const file = source === "erp" ? erpFile : excelFile;
@@ -227,7 +228,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
     else if (sig.key === "erp_orders") erpFlush();
   });
 
-  const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock, { onlyCompletedCL: onlyDoneCL }) : []), [rows, wms, stock, onlyDoneCL]);
+  const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock, { unsyncedNotDiff: unsyncedOk }) : []), [rows, wms, stock, unsyncedOk]);
   const seriesList = useMemo(() => [...new Set(evals.map((e) => e.series).filter(Boolean))].sort(), [evals]);
   const base = useMemo(() => evals.filter((e) => (!cat || e.cat === cat) && (!series || e.series === series) && (flo || e.state !== "flo") && (missing || e.state !== "missing") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, missing, diffOnly, cat, series]);
   const custs = useMemo(() => groupByCustomer(base), [base]);
@@ -448,8 +449,8 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               <option value="name">Αλφαβητικά</option>
             </select>
           </label>
-          <label className="st-check" title="Μετράνε ως εκτέλεση μόνο οι λίστες SALEXPORTCL με κατάσταση WMS «completed»· όσες είναι checked ή άλλη κατάσταση δεν μετράνε και η ποσότητά τους μένει ανοιχτή">
-            <input type="checkbox" checked={onlyDoneCL} onChange={(e) => setOnlyDoneCL(e.target.checked)} /> Μόνο completed λίστες CL
+          <label className="st-check" title="Αν η εκτέλεση έγινε με λίστα SALEXPORTCL που δεν έχει συγχρονιστεί ακόμα στο ERP, η γραμμή δεν μετράει ως διαφορά (κατάσταση «όχι συγχρονισμένη»)">
+            <input type="checkbox" checked={unsyncedOk} onChange={(e) => setUnsyncedOk(e.target.checked)} /> Μη συγχρονισμένες CL δεν είναι διαφορά
           </label>
           <label className="st-check" title="Μόνο γραμμές όπου το WMS διαφέρει από το Excel: Εκτελέστηκαν, Μερικώς, Όχι στο WMS">
             <input type="checkbox" checked={diffOnly} onChange={(e) => setDiffOnly(e.target.checked)} /> Μόνο με διαφορά
@@ -497,6 +498,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                 { key: "all", label: `Γραμμές · ${shown.length} πελάτες`, value: inScope.length, tone: "neutral" },
                 { key: "done", label: "Εκτελέστηκαν", value: cnt("done"), tone: "blue", hint: OO_STATE_HINT.done },
                 { key: "partial", label: "Μερικώς", value: cnt("partial"), tone: "yellow", hint: OO_STATE_HINT.partial },
+                { key: "unsynced", label: "Όχι συγχρονισμένες", value: cnt("unsynced"), tone: "neutral", hint: OO_STATE_HINT.unsynced },
                 { key: "open", label: "Ανοιχτές στο WMS", value: cnt("open"), tone: "green", hint: OO_STATE_HINT.open },
                 { key: "missing", label: "Όχι στο WMS", value: cnt("missing"), tone: "red", hint: OO_STATE_HINT.missing },
               ]}
@@ -533,6 +535,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                   <span className="sh-counts">
                     <span className="sh-badge done" title="Εκτελέστηκαν">{c.done}</span>
                     <span className="sh-badge partial" title="Μερικώς">{c.partial}</span>
+                    {c.unsynced ? <span className="sh-badge unsynced" title="Όχι συγχρονισμένες">{c.unsynced}</span> : null}
                     <span className="sh-badge ok" title="Ανοιχτές στο WMS">{c.open}</span>
                     <span className="sh-badge none" title="Όχι στο WMS">{c.missing + c.flo}</span>
                   </span>
@@ -566,7 +569,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                             {dl[0].request && <span> · Req. {dl[0].request}</span>}
                             <span className="oo-doccnt">
                               {dl.length} {dl.length === 1 ? "γραμμή" : "γραμμές"}
-                              {(["done", "partial", "open", "missing", "flo"] as OOState[]).map((k) => {
+                              {(["done", "partial", "unsynced", "open", "missing", "flo"] as OOState[]).map((k) => {
                                 const n = dl.filter((l) => l.state === k).length;
                                 return n ? (
                                   <span key={k} className={`sh-badge ${k === "open" ? "ok" : k === "missing" || k === "flo" ? "none" : k}`} title={OO_STATE_TXT[k]}>
@@ -602,7 +605,8 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                             <td data-label="Εκτέλεση WMS" className="sh-exec">
                               {l.clLists.slice(0, 4).map((e, i) => (
                                 <div key={i}>
-                                  <b>{e.list_no}</b> · {fq(e.qty)} · {fdt(e.date)}{e.status ? <span className="dim"> · {e.status}</span> : null}{" "}
+                                  <b>{e.list_no}</b> · {fq(e.qty)} · {fdt(e.date)}{e.status ? <span className="dim"> · {e.status}</span> : null}
+                                  {e.synced === false ? <span className="oo-unsync" title="Η λίστα δεν έχει συγχρονιστεί στο ERP"> · όχι συγχρ.</span> : e.synced ? <span className="dim" title="Συγχρονισμένη στο ERP"> · συγχρ. ✓</span> : null}{" "}
                                   {e.collected ? (
                                     <span className="sh-col on" title={e.collected_by ? `Συλλογή: ${displayUser(e.collected_by)}` : "Συλλέχθηκε"}>
                                       ✓ Collected
