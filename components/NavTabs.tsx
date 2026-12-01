@@ -12,6 +12,7 @@ const LINKS = [
   { href: "/orders", label: "Εκτελεσμένες" },
   { href: "/shipments", label: "Αποστολές" },
   { href: "/logistics", label: "Logistics" },
+  { href: "/transfers", label: "Ενδοδιακινήσεις" },
   { href: "/labels", label: "Ετικέτες" },
   { href: "/analysis", label: "Ανάλυση" },
 ];
