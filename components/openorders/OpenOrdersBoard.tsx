@@ -9,7 +9,11 @@ import { useCoalesced, useWmsLive } from "@/lib/live";
 import { relDate } from "@/lib/format";
 import { displayUser } from "@/lib/users";
 import {
+  erpToFile,
   evaluateOpenOrders,
+  OO_CAT_TXT,
+  type ErpLine,
+  type OOCat,
   groupByCustomer,
   OO_STATE_HINT,
   OO_STATE_TXT,
@@ -23,6 +27,27 @@ import {
 } from "@/lib/openOrders";
 
 type Upload = { file_name: string | null; row_count: number; uploaded_by: string | null; uploaded_at: string };
+type Source = "erp" | "excel";
+
+async function loadErp(): Promise<{ lines: ErpLine[]; at: string | null }> {
+  const sb = createClient();
+  const out: ErpLine[] = [];
+  let at: string | null = null;
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb
+      .from("erp_open_orders")
+      .select("line_id, doc, series, doc_date, requested, po, kind, partner_code, partner_name, country, item, description, qty, delivered, pending, line_no, synced_at")
+      .order("line_id")
+      .range(from, from + 999);
+    if (error) throw new Error(error.message);
+    for (const r of (data as (ErpLine & { synced_at: string })[]) ?? []) {
+      out.push({ ...r, qty: r.qty == null ? null : Number(r.qty), delivered: r.delivered == null ? null : Number(r.delivered), pending: r.pending == null ? null : Number(r.pending) });
+      if (!at || r.synced_at > at) at = r.synced_at;
+    }
+    if (!data || data.length < 1000) break;
+  }
+  return { lines: out, at };
+}
 const LSKEY = "openorders.v1";
 type SortKey = "date" | "doc" | "item" | "description" | "pending" | "state" | "exec" | "open" | "stock" | "request";
 const DIFF: OOState[] = ["done", "partial", "missing"];
@@ -75,7 +100,11 @@ async function loadStock(items: string[]): Promise<Map<string, number>> {
 }
 
 export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string | null; role: "admin" | "staff" }) {
-  const [file, setFile] = useState<OOFile | null>(null);
+  const [excelFile, setExcelFile] = useState<OOFile | null>(null);
+  const [erp, setErp] = useState<{ lines: ErpLine[]; at: string | null } | null>(null);
+  const [source, setSource] = useState<Source>("erp");
+  const [cat, setCat] = useState<"" | OOCat>("");
+  const [series, setSeries] = useState("");
   const [upload, setUpload] = useState<Upload | null>(null);
   const [wms, setWms] = useState<WmsLine[]>([]);
   const [stock, setStock] = useState<Map<string, number>>(new Map());
@@ -99,6 +128,8 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
     try {
       const s = JSON.parse(window.localStorage.getItem(LSKEY) ?? "{}");
       if (typeof s.flo === "boolean") setFlo(s.flo);
+      if (s.source === "erp" || s.source === "excel") setSource(s.source);
+      if (s.cat) setCat(s.cat);
       if (typeof s.diffOnly === "boolean") setDiffOnly(s.diffOnly);
       if (typeof s.missing === "boolean") setMissing(s.missing);
       if (s.sort) setSort(s.sort);
@@ -109,12 +140,14 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   }, []);
   useEffect(() => {
     try {
-      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort }));
+      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort, source, cat }));
     } catch {
       /* τίποτα */
     }
-  }, [flo, diffOnly, missing, sort, custSort]);
+  }, [flo, diffOnly, missing, sort, custSort, source, cat]);
 
+  const erpFile = useMemo(() => (erp && erp.lines.length ? erpToFile(erp.lines) : null), [erp]);
+  const file = source === "erp" ? erpFile : excelFile;
   const rows = useMemo(() => {
     if (!file) return null;
     try {
@@ -126,30 +159,34 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
 
   const loadAll = useCallback(async () => {
     setError(null);
-    const { data, error: err } = await createClient().from("open_orders_upload").select("file_name, headers, rows, row_count, uploaded_by, uploaded_at").eq("id", 1).maybeSingle();
-    if (err) {
-      setLoading(false);
-      return setError(`Η λίστα δεν φορτώθηκε: ${err.message}`);
-    }
-    if (!data) {
-      setFile(null);
-      setUpload(null);
-      setLoading(false);
-      return;
-    }
-    const f: OOFile = { headers: (data.headers as string[]) ?? [], rows: (data.rows as OOCell[][]) ?? [] };
-    setUpload({ file_name: data.file_name, row_count: data.row_count, uploaded_by: data.uploaded_by, uploaded_at: data.uploaded_at });
-    let parsed: ReturnType<typeof parseOpenOrders> = [];
-    try {
-      parsed = parseOpenOrders(f);
-    } catch (e) {
-      setError((e as Error).message);
+    const [up, er] = await Promise.allSettled([
+      createClient().from("open_orders_upload").select("file_name, headers, rows, row_count, uploaded_by, uploaded_at").eq("id", 1).maybeSingle(),
+      loadErp(),
+    ]);
+    let ex: OOFile | null = null;
+    if (up.status === "fulfilled" && up.value.data) {
+      const data = up.value.data;
+      ex = { headers: (data.headers as string[]) ?? [], rows: (data.rows as OOCell[][]) ?? [] };
+      setUpload({ file_name: data.file_name, row_count: data.row_count, uploaded_by: data.uploaded_by, uploaded_at: data.uploaded_at });
+    } else setUpload(null);
+    const erpData = er.status === "fulfilled" ? er.value : { lines: [], at: null };
+    if (er.status === "rejected") setError(`Οι παραγγελίες του ERP δεν φορτώθηκαν: ${(er.reason as Error).message}`);
+    // όλα τα ΠΑΡ / κωδικοί και των δύο πηγών, για να αλλάζει η πηγή χωρίς νέο φόρτωμα
+    const parsed: ReturnType<typeof parseOpenOrders> = [];
+    for (const f of [ex, erpData.lines.length ? erpToFile(erpData.lines) : null]) {
+      if (!f) continue;
+      try {
+        parsed.push(...parseOpenOrders(f));
+      } catch (e) {
+        setError((e as Error).message);
+      }
     }
     const [w, s] = await Promise.allSettled([loadWms(wmsDocs(parsed)), loadStock([...new Set(parsed.map((r) => r.item))])]);
     if (w.status === "fulfilled") setWms(w.value);
     else setError(`Οι λίστες του WMS δεν φορτώθηκαν: ${(w.reason as Error).message}`);
     if (s.status === "fulfilled") setStock(s.value);
-    setFile(f);
+    setExcelFile(ex);
+    setErp(erpData);
     setLoading(false);
   }, []);
   useEffect(() => {
@@ -166,12 +203,22 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
       /* επόμενο σήμα */
     }
   }, 1500);
+  const erpFlush = useCoalesced(async () => {
+    try {
+      await loadAll();
+      setFlash((x) => x + 1);
+    } catch {
+      /* επόμενο σήμα */
+    }
+  }, 2000);
   const live = useWmsLive((sig) => {
     if (sig.key === "orders" || sig.key === "orders_sync") flush();
+    else if (sig.key === "erp_orders") erpFlush();
   });
 
   const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock) : []), [rows, wms, stock]);
-  const base = useMemo(() => evals.filter((e) => (flo || e.state !== "flo") && (missing || e.state !== "missing") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, missing, diffOnly]);
+  const seriesList = useMemo(() => [...new Set(evals.map((e) => e.series).filter(Boolean))].sort(), [evals]);
+  const base = useMemo(() => evals.filter((e) => (!cat || e.cat === cat) && (!series || e.series === series) && (flo || e.state !== "flo") && (missing || e.state !== "missing") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, missing, diffOnly, cat, series]);
   const custs = useMemo(() => groupByCustomer(base), [base]);
   const t = q.trim().toLowerCase();
   const shown = useMemo(() => {
@@ -261,6 +308,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
       if (err) throw new Error(err.message);
       setNotice(`Φορτώθηκαν ${parsed.length} γραμμές από ${new Set(parsed.map((r) => r.doc)).size} παραγγελίες (${f.name}).`);
       setState("all");
+      setSource("excel");
       await loadAll();
     } catch (er) {
       setError(`Το Excel δεν φορτώθηκε: ${(er as Error).message}`);
@@ -274,7 +322,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
     setBusy("excel");
     try {
       const [XLSX, { openOrdersWorkbook }] = await Promise.all([import("xlsx"), import("@/lib/openOrders")]);
-      const { wb, fileName } = openOrdersWorkbook(XLSX, file, evals, upload?.file_name ?? "open-orders");
+      const { wb, fileName } = openOrdersWorkbook(XLSX, file, evals, source === "erp" ? "open-orders-ERP" : (upload?.file_name ?? "open-orders"));
       XLSX.writeFile(wb, fileName);
     } finally {
       setBusy(null);
@@ -300,12 +348,31 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               <LivePill connected={live.connected} lastAt={live.lastAt} flash={flash} /> Οι γραμμές του Excel «Pending orders» συγκρίνονται με τις λίστες του WMS (ίδιος ΠΑΡ +
               κωδικός): ό,τι δεν έχει πια ανοιχτή ποσότητα στο WMS έχει εκτελεστεί και μπορεί να βγει από τα open orders.
             </p>
-            {upload && (
-              <p className="dim sh-src">
-                Πηγή: <b>{upload.file_name ?? "Excel"}</b> · {upload.row_count} γραμμές · ανέβασμα {relDate(upload.uploaded_at)}
-                {upload.uploaded_by ? ` · ${displayUser(upload.uploaded_by)}` : ""}
-              </p>
-            )}
+            <p className="dim sh-src">
+              Πηγή:{" "}
+              <span className="oo-src">
+                <button type="button" className={source === "erp" ? "on" : ""} onClick={() => setSource("erp")}>
+                  ERP (Atlantis) · live
+                </button>
+                <button type="button" className={source === "excel" ? "on" : ""} onClick={() => setSource("excel")} disabled={!excelFile}>
+                  Excel
+                </button>
+              </span>{" "}
+              {source === "erp" ? (
+                erp?.lines.length ? (
+                  <>
+                    {erp.lines.length} ανοιχτές γραμμές · ενημέρωση {relDate(erp.at)}
+                  </>
+                ) : (
+                  <>δεν έχουν έρθει ακόμα παραγγελίες από το ERP (συγχρονισμός από τον υπολογιστή της αποθήκης)</>
+                )
+              ) : upload ? (
+                <>
+                  <b>{upload.file_name ?? "Excel"}</b> · {upload.row_count} γραμμές · ανέβασμα {relDate(upload.uploaded_at)}
+                  {upload.uploaded_by ? ` · ${displayUser(upload.uploaded_by)}` : ""}
+                </>
+              ) : null}
+            </p>
           </div>
           <div className="st-actions">
             <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls" hidden onChange={onFile} />
@@ -330,6 +397,32 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               ))}
             </select>
           </label>
+          {source === "erp" && (
+            <>
+              <label className="field">
+                Κατηγορία
+                <select value={cat} onChange={(e) => setCat(e.target.value as "" | OOCat)}>
+                  <option value="">Όλες</option>
+                  {(Object.keys(OO_CAT_TXT) as OOCat[]).map((k) => (
+                    <option key={k} value={k}>
+                      {OO_CAT_TXT[k]} ({evals.filter((e) => e.cat === k).length})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Σειρά
+                <select value={series} onChange={(e) => setSeries(e.target.value)}>
+                  <option value="">Όλες</option>
+                  {seriesList.map((x) => (
+                    <option key={x} value={x}>
+                      {x}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
           <label className="field">
             Αναζήτηση
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ΠΑΡ, κωδικός, περιγραφή, PO, λίστα" />
@@ -349,7 +442,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
             <input type="checkbox" checked={missing} onChange={(e) => setMissing(e.target.checked)} /> Και όσα δεν βρέθηκαν στο WMS ({evals.filter((e) => e.state === "missing").length})
           </label>
           <label className="st-check" title={OO_STATE_HINT.flo}>
-            <input type="checkbox" checked={flo} onChange={(e) => setFlo(e.target.checked)} /> Και οι FLO ({cnt("flo")})
+            <input type="checkbox" checked={flo} onChange={(e) => setFlo(e.target.checked)} /> Και τα εκτός WMS · FLO / εισαγωγές ({cnt("flo")})
           </label>
           <button
             type="button"
@@ -358,6 +451,8 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               setCust("");
               setState("all");
               setQ("");
+              setCat("");
+              setSeries("");
               setDiffOnly(false);
               setMissing(true);
               setSort(null);
@@ -371,7 +466,11 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
         {error && <p className="rp-notice error">{error}</p>}
         {notice && <p className="rp-notice ok">{notice}</p>}
         {loading && <p className="rp-hint">Φόρτωση…</p>}
-        {!loading && !file && <p className="rp-hint">Δεν υπάρχει λίστα. Πάτησε «Ανέβασμα Excel» και διάλεξε το «Pending orders».</p>}
+        {!loading && !file && (
+          <p className="rp-hint">
+            {source === "erp" ? "Δεν υπάρχουν ακόμα παραγγελίες από το ERP. Ή πάτησε «Ανέβασμα Excel» για το «Pending orders»." : "Δεν υπάρχει λίστα. Πάτησε «Ανέβασμα Excel» και διάλεξε το «Pending orders»."}
+          </p>
+        )}
 
         {rows && rows.length > 0 && (
           <>
@@ -390,7 +489,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               <span className="dim">
                 {diffOnly ? "Μόνο γραμμές με διαφορά Excel ↔ WMS · " : ""}
                 {missing ? "" : "Χωρίς όσα δεν βρέθηκαν στο WMS · "}
-                {flo ? "Μαζί οι παραγγελίες FLO" : "Χωρίς τις παραγγελίες FLO (εκτός WMS)"}
+                {flo ? "Μαζί τα εκτός WMS" : "Χωρίς τα εκτός WMS (FLO / εισαγωγές)"}
                 {sort ? " · ταξινόμηση με κλικ στις επικεφαλίδες" : " · κλικ σε επικεφαλίδα για ταξινόμηση"}
               </span>
               <span className="an-right">
@@ -407,7 +506,12 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               <section key={c.customer} className={`sh-cust ${c.color}`}>
                 <button type="button" className="sh-head" onClick={() => toggle(c.customer)} aria-expanded={!closed.has(c.customer)}>
                   <span className="sh-name">
-                    <b>{c.customer}</b> <span className="dim">{new Set(c.lines.map((l) => l.doc)).size} παραγγελίες</span>
+                    <b>{c.customer}</b>{" "}
+                    <span className="dim">
+                      {c.lines[0]?.partnerCode ? `${c.lines[0].partnerCode} · ` : ""}
+                      {c.lines[0]?.cat ? `${OO_CAT_TXT[c.lines[0].cat as OOCat]}${c.lines[0].country ? ` (${c.lines[0].country})` : ""} · ` : ""}
+                      {new Set(c.lines.map((l) => l.doc)).size} παραγγελίες
+                    </span>
                   </span>
                   <span className="sh-weeks" />
                   <span className="sh-counts">

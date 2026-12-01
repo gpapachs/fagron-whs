@@ -23,8 +23,16 @@ export type OORow = {
   priority: string;
   salesman: string;
   comments: string;
+  /** από ERP: σειρά (00ΠΑΡ / 00WOR / 00FLO), κατηγορία, κωδικός πελάτη / προμηθευτή, χώρα */
+  series: string;
+  cat: OOCat | "";
+  partnerCode: string;
+  country: string;
   raw: OOCell[];
 };
+
+export type OOCat = "GR" | "EXPORT" | "IMPORT";
+export const OO_CAT_TXT: Record<OOCat, string> = { GR: "Ελλάδα", EXPORT: "Εξαγωγές", IMPORT: "Εισαγωγές" };
 
 export type WmsLine = { type: "CL" | "LS"; doc: string; item: string; qty: number; init: number; completed: boolean; list_no: string; date: string | null; collected: boolean; collected_by: string | null };
 
@@ -34,14 +42,14 @@ export const OO_STATE_TXT: Record<OOState, string> = {
   partial: "Μερικώς",
   open: "Ανοιχτή στο WMS",
   missing: "Όχι στο WMS",
-  flo: "FLO · εκτός WMS",
+  flo: "Εκτός WMS",
 };
 export const OO_STATE_HINT: Record<OOState, string> = {
   done: "Το WMS δεν έχει πια ανοιχτή ποσότητα για τον ΠΑΡ/κωδικό (εκτελεσμένη λίστα CL) — να βγει από τα open orders",
   partial: "Εκτελέστηκε μέρος: το ανοιχτό υπόλοιπο στο WMS είναι μικρότερο από το Pending του Excel",
   open: "Το WMS έχει ακόμα ανοιχτή όλη την ποσότητα — συμφωνεί με το Excel",
   missing: "Ο ΠΑΡ ή ο κωδικός δεν βρέθηκε στις λίστες του WMS",
-  flo: "Παραγγελίες FLO (εσωτερικές) δεν περνούν από τις λίστες του WMS",
+  flo: "Παραγγελίες FLO (εσωτερικές) και παραγγελίες σε προμηθευτές (εισαγωγές) δεν περνούν από τις λίστες πωλήσεων του WMS",
 };
 
 export type OOEval = OORow & {
@@ -106,6 +114,10 @@ export function parseOpenOrders(file: OOFile): OORow[] {
     priority: col("priority"),
     salesman: col("salesman"),
     comments: col("internal comments"),
+    series: col("series"),
+    cat: col("category"),
+    partnerCode: col("partner code"),
+    country: col("country"),
   };
   if (c.doc < 0 || c.item < 0) throw new Error("Δεν βρέθηκαν οι στήλες «Tradecode» και «Item Code».");
   const g = (r: OOCell[], i: number) => (i >= 0 ? r[i] : null);
@@ -127,6 +139,10 @@ export function parseOpenOrders(file: OOFile): OORow[] {
       priority: str(g(r, c.priority)),
       salesman: str(g(r, c.salesman)),
       comments: str(g(r, c.comments)),
+      series: str(g(r, c.series)),
+      cat: (["GR", "EXPORT", "IMPORT"].includes(str(g(r, c.cat))) ? str(g(r, c.cat)) : "") as OOCat | "",
+      partnerCode: str(g(r, c.partnerCode)),
+      country: str(g(r, c.country)),
       raw: r,
     }))
     .filter((r) => r.doc && r.item);
@@ -150,7 +166,53 @@ export function sheetToFile(aoa: OOCell[][]): OOFile {
 }
 
 export const isFlo = (doc: string) => /FLO/.test(doc);
-export const wmsDocs = (rows: OORow[]) => [...new Set(rows.map((r) => r.doc).filter((d) => !isFlo(d)))];
+const noWms = (r: OORow) => isFlo(r.doc) || r.cat === "IMPORT";
+export const wmsDocs = (rows: OORow[]) => [...new Set(rows.filter((r) => !noWms(r)).map((r) => r.doc))];
+
+// ------------------------------------------------------------------ ERP (Atlantis) → ίδια μορφή με το Excel
+export type ErpLine = {
+  line_id: number;
+  doc: string;
+  series: string | null;
+  doc_date: string | null;
+  requested: string | null;
+  po: string | null;
+  kind: string | null;
+  partner_code: string | null;
+  partner_name: string | null;
+  country: string | null;
+  item: string | null;
+  description: string | null;
+  qty: number | null;
+  delivered: number | null;
+  pending: number | null;
+  line_no: number | null;
+};
+/** Πελάτες με κωδικό 00* = Ελλάδα, οι υπόλοιποι εξαγωγές· παραγγελίες σε προμηθευτές = εισαγωγές */
+export const erpCat = (kind: string | null, code: string | null): OOCat => (kind === "S" ? "IMPORT" : /^00/.test((code ?? "").trim()) ? "GR" : "EXPORT");
+export const ERP_HEADERS = ["Date", "Tradecode", "Series", "Category", "Partner code", "Customer", "Country", "Relative Invoice", "Item Code", "Item Description", "Qty Ordered", "Qty Delivered", "Qty Pending", "Request Date"];
+export function erpToFile(lines: ErpLine[]): OOFile {
+  const sorted = [...lines].sort((a, b) => (b.doc_date ?? "").localeCompare(a.doc_date ?? "") || a.doc.localeCompare(b.doc) || (a.line_no ?? 0) - (b.line_no ?? 0));
+  return {
+    headers: ERP_HEADERS,
+    rows: sorted.map((l) => [
+      l.doc_date ? l.doc_date.split("-").reverse().join("/") : "",
+      l.doc,
+      l.series ?? "",
+      erpCat(l.kind, l.partner_code),
+      l.partner_code ?? "",
+      l.partner_name ?? "",
+      l.country ?? "",
+      l.po ?? "",
+      l.item ?? "",
+      l.description ?? "",
+      l.qty,
+      l.delivered,
+      l.pending,
+      l.requested ?? "",
+    ]),
+  };
+}
 
 export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: Map<string, number>): OOEval[] {
   const by = new Map<string, WmsLine[]>();
@@ -167,7 +229,7 @@ export function evaluateOpenOrders(rows: OORow[], wms: WmsLine[], stockByItem: M
     const stock = stockByItem.get(r.item) ?? 0;
     const pend = r.pending ?? r.ordered ?? 0;
     const base = { ...r, executed: 0, openWms: null as number | null, doneQty: 0, clLists: [] as WmsLine[], stock, note: "" };
-    if (isFlo(r.doc)) return { ...base, state: "flo" as const };
+    if (noWms(r)) return { ...base, state: "flo" as const };
     const k = `${r.doc}|${r.item}`;
     const lines = by.get(k) ?? [];
     if (!lines.length) return { ...base, state: "missing" as const, note: docs.has(r.doc) ? "Ο ΠΑΡ υπάρχει στο WMS, αλλά χωρίς αυτόν τον κωδικό" : "Ο ΠΑΡ δεν υπάρχει στις λίστες του WMS" };

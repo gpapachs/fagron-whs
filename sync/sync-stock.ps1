@@ -30,7 +30,7 @@
   Προαιρετικά SHIPMENTS_XLSX=<διαδρομή του FSSE SHIPMENTS .xlsx στο OneDrive> (αλλιώς αναζήτηση
   στους φακέλους OneDrive*). Στο -Live ανεβαίνει μέσα σε ~10" από κάθε αλλαγή του αρχείου.
 #>
-param([switch]$Test, [switch]$DryRun, [switch]$Force, [string]$Describe, [string]$Probe, [string]$Find, [switch]$Moves, [switch]$Live, [switch]$Orders, [switch]$Report, [switch]$SendReport, [switch]$Outbox, [switch]$Partners)
+param([switch]$Test, [switch]$DryRun, [switch]$Force, [string]$Describe, [string]$Probe, [string]$Find, [switch]$Moves, [switch]$Live, [switch]$Orders, [switch]$Report, [switch]$SendReport, [switch]$Outbox, [switch]$Partners, [switch]$Erp)
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
@@ -1085,6 +1085,7 @@ function Run-Live {
     Send-RelocationReport
     try { Send-Outbox } catch { Log ("Live (email): " + $_) }
     try { Sync-Partners } catch { Log ("Live (πελάτες / προμηθευτές): " + $_) }
+    try { Sync-ErpOrders } catch { Log ("Live (ERP παραγγελίες): " + $_) }
     # κάθε ~2 λεπτά: λίστες ανοιχτές στην εφαρμογή που ολοκληρώθηκαν στο WMS
     $cycle++
     if ($cycle % [math]::Max(1, [int](120 / $secs)) -eq 0) { try { Refresh-Completed 'SALEXPORTLS' } catch { Log ("Live (ολοκληρωμένες): " + $_) } }
@@ -1338,6 +1339,91 @@ function Sync-Orders([string]$code = 'SALEXPORTCL') {
   if ($rows.Count) { try { [void](Sb-Request 'POST' '/rest/v1/rpc/wms_signal' @{ p_key = 'orders_sync'; p_n = $rows.Count }) } catch {} }
 }
 
+
+# ------------------------------------------------------------------ ERP (Atlantis): ανοιχτές παραγγελίες
+# ΜΟΝΟ ανάγνωση (SELECT) από τη βάση του ERP. Ρυθμίσεις ERP_SQL_* στο rythmiseis.txt (χωρίς αυτές παραλείπεται).
+# Ανοιχτή γραμμή = PRIMARYQTY − DELIVEREDPRIMARYQTY > 0, σειρές παραγγελιών (ERP_ORDER_SERIES, προεπιλογή 9001 ΠΑΡ, 9016 WOR, 9101 FLO).
+function Get-ErpConnectionString {
+  $server = Opt 'ERP_SQL_SERVER'
+  if (-not $server) { return $null }
+  $instance = Opt 'ERP_SQL_INSTANCE'; $port = Opt 'ERP_SQL_PORT'
+  if ($server -notmatch '\\' -and $instance) { $server = "$server\$instance" } elseif ($server -notmatch '\\' -and $port) { $server = "$server,$port" }
+  $b = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
+  $b['Data Source'] = $server
+  $b['Initial Catalog'] = (Need 'ERP_SQL_DATABASE')
+  $u = Opt 'ERP_SQL_USER'
+  if ($u) { $b['User ID'] = $u; $b['Password'] = (Opt 'ERP_SQL_PASSWORD') } else { $b['Integrated Security'] = $true }
+  $b['ApplicationIntent'] = 'ReadOnly'
+  $b['Connect Timeout'] = 20
+  $b['Encrypt'] = ((Opt 'ERP_SQL_ENCRYPT') -eq 'true')
+  $b['TrustServerCertificate'] = $true
+  $b['Application Name'] = 'Fagron WHS sync (ERP read-only)'
+  return $b.ConnectionString
+}
+function Invoke-ErpSql([string]$query) {
+  if ($query -notmatch '^\s*(select|with)\b') { throw 'ERP: επιτρέπεται μόνο SELECT' }
+  $cs = Get-ErpConnectionString
+  if (-not $cs) { return $null }
+  $conn = New-Object System.Data.SqlClient.SqlConnection $cs
+  try {
+    $conn.Open()
+    $cmd = $conn.CreateCommand(); $cmd.CommandText = $query; $cmd.CommandTimeout = 180
+    $t = New-Object System.Data.DataTable
+    $t.Load($cmd.ExecuteReader())
+    return ,$t
+  } finally { $conn.Close() }
+}
+function Sync-ErpOrders([switch]$force) {
+  if (-not (Opt 'ERP_SQL_SERVER')) { return }
+  $mark = Join-Path $Here 'erp-orders.last'
+  $mins = 5; $o = Opt 'ERP_ORDERS_MINUTES'; if ($o -match '^\d+$' -and [int]$o -ge 1) { $mins = [int]$o }
+  if (-not $force -and (Test-Path $mark) -and ((Get-Item $mark).LastWriteTime -gt (Get-Date).AddMinutes(-$mins))) { return }
+  Set-Content -Path $mark -Value (Get-Date -Format s) -Encoding UTF8
+  $series = Opt 'ERP_ORDER_SERIES'; if ($series -notmatch '^[\d, ]+$') { $series = '9001,9016,9101' }
+  $q = @"
+select l.ID as line_id, f.ID as ftr_id, f.TRADECODE as doc, ds.CODE as series, f.FTRDATE as doc_date,
+       coalesce(nullif(l.zrequesteddate, ''), f.zrequesteddate) as requested, f.JUSTIFICATION as po,
+       case when f.CUSID is not null then 'C' when f.SUPID is not null then 'S' else '' end as kind,
+       coalesce(c.CODE, s.CODE) as partner_code, coalesce(c.NAME, s.NAME) as partner_name, cn.CODE as country,
+       m.CODE as item, m.DESCRIPTION as description, l.PRIMARYQTY as qty, isnull(l.DELIVEREDPRIMARYQTY, 0) as delivered, l.LINENUM as line_no
+from altec.FINTRADE f with (nolock)
+join altec.STORETRADELINES l with (nolock) on l.FTRID = f.ID
+left join altec.DOCSERIES ds with (nolock) on ds.CODEID = f.DSRID and ds.DOMAINTYPE = f.DOMAINTYPE
+left join altec.CUSTOMER c with (nolock) on c.ID = f.CUSID
+left join altec.SUPPLIER s with (nolock) on s.ID = f.SUPID
+left join altec.COUNTRY cn with (nolock) on cn.CODEID = c.CNTID
+left join altec.MATERIAL m with (nolock) on m.ID = l.ITEID
+where f.DSRID in ($series) and isnull(f.ISCANCELLED, 0) = 0
+  and isnull(l.PRIMARYQTY, 0) - isnull(l.DELIVEREDPRIMARYQTY, 0) > 0.0001
+  and f.FTRDATE >= dateadd(year, -3, getdate())
+"@
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $t = Invoke-ErpSql $q
+  if ($null -eq $t) { return }
+  $rows = New-Object Collections.ArrayList
+  foreach ($r in $t.Rows) {
+    $qty = To-Num $r['qty']; $del = To-Num $r['delivered']
+    $d = $r['doc_date']
+    [void]$rows.Add(@{
+      line_id = To-Str $r['line_id']; ftr_id = To-Str $r['ftr_id']; doc = To-Str $r['doc']; series = To-Str $r['series']
+      doc_date = $(if ($d -is [DateTime]) { $d.ToString('yyyy-MM-dd', $Inv) } else { '' })
+      requested = To-Str $r['requested']; po = To-Str $r['po']; kind = To-Str $r['kind']
+      partner_code = To-Str $r['partner_code']; partner_name = To-Str $r['partner_name']; country = To-Str $r['country']
+      item = To-Str $r['item']; description = To-Str $r['description']
+      qty = $qty; delivered = $del; pending = $(if ($null -ne $qty) { $qty - [double]$(if ($null -ne $del) { $del } else { 0 }) } else { $null })
+      line_no = To-Str $r['line_no']
+    })
+  }
+  $run = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', $Inv)
+  $size = 2000
+  for ($i = 0; $i -lt $rows.Count; $i += $size) {
+    $chunk = $rows.GetRange($i, [math]::Min($size, $rows.Count - $i)).ToArray()
+    [void](Sb-Request 'POST' '/rest/v1/rpc/erp_orders_upload' @{ p_rows = [object[]]$chunk; p_run = $run })
+  }
+  [void](Sb-Request 'POST' '/rest/v1/rpc/erp_orders_prune' @{ p_run = $run })
+  Log ("ERP: {0} ανοιχτές γραμμές παραγγελιών ({1:N1}s)" -f $rows.Count, $sw.Elapsed.TotalSeconds)
+}
+
 # ------------------------------------------------------------------ main
 if ($Test) { Discover; exit 0 }
 if ($Describe) { Describe-Tables $Describe; exit 0 }
@@ -1347,6 +1433,7 @@ if ($Live) { Run-Live; exit 0 }
 if ($Orders) { Discover-Orders; exit 0 }
 if ($Outbox) { Sb-Login; Send-Outbox; exit 0 }
 if ($Partners) { Sb-Login; Sync-Partners -force; exit 0 }
+if ($Erp) { Sb-Login; Sync-ErpOrders -force; exit 0 }
 if ($Report -or $SendReport) { Sb-Login; Send-RelocationReport -now:$SendReport -preview:$Report; exit 0 }
 
 $queryFile = Join-Path $Here 'stock-query.sql'
@@ -1423,6 +1510,7 @@ try { Sync-ItemPack } catch { Log ("Παλέτες / συσκευασίες: " +
 try { Sync-Positions } catch { Log ("Θέσεις WMS: " + $_) }
 try { Sync-LotReceipts } catch { Log ("Εισαγωγές παρτίδων: " + $_) }
 try { Sync-Partners } catch { Log ("Πελάτες / προμηθευτές: " + $_) }
+try { Sync-ErpOrders -force } catch { Log ("ERP παραγγελίες: " + $_) }
 Send-RelocationReport
 try { Send-Outbox } catch { Log ("Email: " + $_) }
 foreach ($oc in 'SALEXPORTCL', 'SALEXPORTLS') { try { Sync-Orders $oc } catch { Log ("Orders $($oc): " + $_) } }

@@ -1789,3 +1789,7 @@ input:disabled { opacity: .75; }
 .oo-sort:hover { color: var(--accent, #CE302C); }
 .oo-sort.on { color: var(--accent, #CE302C); }
 .oo-arrow { font-size: 10px; }
+.oo-src { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; vertical-align: middle; }
+.oo-src button { border: 0; background: var(--surface); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; color: var(--ink-dim); }
+.oo-src button.on { background: var(--accent, #CE302C); color: #fff; font-weight: 700; }
+.oo-src button:disabled { opacity: 0.45; cursor: default; }
