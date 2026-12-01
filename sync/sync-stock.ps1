@@ -1342,7 +1342,8 @@ function Sync-Orders([string]$code = 'SALEXPORTCL') {
 
 # ------------------------------------------------------------------ ERP (Atlantis): ανοιχτές παραγγελίες
 # ΜΟΝΟ ανάγνωση (SELECT) από τη βάση του ERP. Ρυθμίσεις ERP_SQL_* στο rythmiseis.txt (χωρίς αυτές παραλείπεται).
-# Ανοιχτή γραμμή = PRIMARYQTY − DELIVEREDPRIMARYQTY > 0, σειρές παραγγελιών (ERP_ORDER_SERIES, προεπιλογή 9001 ΠΑΡ, 9016 WOR, 9101 FLO).
+# Ανοιχτή = παραστατικό με STATUS 0 (όχι ολοκληρωμένο) και γραμμή με PRIMARYQTY − ό,τι έχει «μετασχηματιστεί» (γραμμές με RELSTLID = γραμμή,
+# π.χ. 00ΠΩΛ) > 0. Το DELIVEREDPRIMARYQTY δεν ενημερώνεται στο Atlantis. Σειρές: ERP_ORDER_SERIES (προεπιλογή 9001 ΠΑΡ, 9016 WOR, 9101 FLO).
 function Get-ErpConnectionString {
   $server = Opt 'ERP_SQL_SERVER'
   if (-not $server) { return $null }
@@ -1376,26 +1377,55 @@ function Invoke-ErpSql([string]$query) {
 function Sync-ErpOrders([switch]$force) {
   if (-not (Opt 'ERP_SQL_SERVER')) { return }
   $mark = Join-Path $Here 'erp-orders.last'
-  $mins = 5; $o = Opt 'ERP_ORDERS_MINUTES'; if ($o -match '^\d+$' -and [int]$o -ge 1) { $mins = [int]$o }
-  if (-not $force -and (Test-Path $mark) -and ((Get-Item $mark).LastWriteTime -gt (Get-Date).AddMinutes(-$mins))) { return }
+  $mins = 10; $o = Opt 'ERP_ORDERS_MINUTES'; if ($o -match '^\d+$' -and [int]$o -ge 1) { $mins = [int]$o }
+  $due = $force -or -not (Test-Path $mark) -or ((Get-Item $mark).LastWriteTime -le (Get-Date).AddMinutes(-$mins))
+  if (-not $due) {
+    # live: ελαφρύς έλεγχος κάθε ~20 δευτ. -- νέο παραστατικό (π.χ. 00ΠΩΛ από μετασχηματισμό) ή αλλαγή σε πρόσφατο
+    if ($script:ErpCheckAt -and ((Get-Date) - $script:ErpCheckAt).TotalSeconds -lt 20) { return }
+    $script:ErpCheckAt = Get-Date
+    $sig = Invoke-ErpSql "select cast(max(ID) as varchar(20)) + '|' + isnull(convert(varchar(30), (select max(LASTMODIFIED) from altec.FINTRADE with (nolock) where ID > (select max(ID) - 20000 from altec.FINTRADE with (nolock))), 126), '') as s from altec.FINTRADE with (nolock)"
+    if ($null -eq $sig -or -not $sig.Rows.Count) { return }
+    $sv = [string]$sig.Rows[0].s
+    if (-not $script:ErpSig) { $script:ErpSig = $sv; return }
+    if ($sv -eq $script:ErpSig) { return }
+    # αλλαγή: πλήρης ανάγνωση, το πολύ μία φορά ανά 45 δευτ.
+    if ($script:ErpFullAt -and ((Get-Date) - $script:ErpFullAt).TotalSeconds -lt 45) { return }
+    $script:ErpSig = $sv
+  } else {
+    try { $sig = Invoke-ErpSql "select cast(max(ID) as varchar(20)) + '|' + isnull(convert(varchar(30), (select max(LASTMODIFIED) from altec.FINTRADE with (nolock) where ID > (select max(ID) - 20000 from altec.FINTRADE with (nolock))), 126), '') as s from altec.FINTRADE with (nolock)"; if ($sig -and $sig.Rows.Count) { $script:ErpSig = [string]$sig.Rows[0].s } } catch {}
+  }
+  $script:ErpFullAt = Get-Date
   Set-Content -Path $mark -Value (Get-Date -Format s) -Encoding UTF8
   $series = Opt 'ERP_ORDER_SERIES'; if ($series -notmatch '^[\d, ]+$') { $series = '9001,9016,9101' }
   $q = @"
-select l.ID as line_id, f.ID as ftr_id, f.TRADECODE as doc, ds.CODE as series, f.FTRDATE as doc_date,
-       coalesce(nullif(l.zrequesteddate, ''), f.zrequesteddate) as requested, f.JUSTIFICATION as po,
+with o as (
+  select l.ID, l.FTRID, l.ITEID, l.PRIMARYQTY, l.LINENUM, l.zrequesteddate
+  from altec.FINTRADE f with (nolock)
+  join altec.STORETRADELINES l with (nolock) on l.FTRID = f.ID
+  where f.DSRID in ($series) and isnull(f.ISCANCELLED, 0) = 0 and isnull(f.STATUS, 0) = 0
+    and f.FTRDATE >= dateadd(year, -2, getdate()) and isnull(l.PRIMARYQTY, 0) > 0
+),
+d as (
+  select c.RELSTLID, sum(isnull(c.PRIMARYQTY, 0)) as done
+  from altec.STORETRADELINES c with (nolock)
+  join altec.FINTRADE cf with (nolock) on cf.ID = c.FTRID and isnull(cf.ISCANCELLED, 0) = 0
+  where c.RELSTLID in (select ID from o)
+  group by c.RELSTLID
+)
+select o.ID as line_id, f.ID as ftr_id, f.TRADECODE as doc, ds.CODE as series, f.FTRDATE as doc_date,
+       coalesce(nullif(o.zrequesteddate, ''), f.zrequesteddate) as requested, f.JUSTIFICATION as po,
        case when f.CUSID is not null then 'C' when f.SUPID is not null then 'S' else '' end as kind,
        coalesce(c.CODE, s.CODE) as partner_code, coalesce(c.NAME, s.NAME) as partner_name, cn.CODE as country,
-       m.CODE as item, m.DESCRIPTION as description, l.PRIMARYQTY as qty, isnull(l.DELIVEREDPRIMARYQTY, 0) as delivered, l.LINENUM as line_no
-from altec.FINTRADE f with (nolock)
-join altec.STORETRADELINES l with (nolock) on l.FTRID = f.ID
+       m.CODE as item, m.DESCRIPTION as description, o.PRIMARYQTY as qty, isnull(d.done, 0) as delivered, o.LINENUM as line_no
+from o
+join altec.FINTRADE f with (nolock) on f.ID = o.FTRID
+left join d on d.RELSTLID = o.ID
 left join altec.DOCSERIES ds with (nolock) on ds.CODEID = f.DSRID and ds.DOMAINTYPE = f.DOMAINTYPE
 left join altec.CUSTOMER c with (nolock) on c.ID = f.CUSID
 left join altec.SUPPLIER s with (nolock) on s.ID = f.SUPID
 left join altec.COUNTRY cn with (nolock) on cn.CODEID = c.CNTID
-left join altec.MATERIAL m with (nolock) on m.ID = l.ITEID
-where f.DSRID in ($series) and isnull(f.ISCANCELLED, 0) = 0
-  and isnull(l.PRIMARYQTY, 0) - isnull(l.DELIVEREDPRIMARYQTY, 0) > 0.0001
-  and f.FTRDATE >= dateadd(year, -3, getdate())
+left join altec.MATERIAL m with (nolock) on m.ID = o.ITEID
+where o.PRIMARYQTY - isnull(d.done, 0) > 0.0001
 "@
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $t = Invoke-ErpSql $q
@@ -1414,6 +1444,8 @@ where f.DSRID in ($series) and isnull(f.ISCANCELLED, 0) = 0
       line_no = To-Str $r['line_no']
     })
   }
+  $max = 25000; $o = Opt 'ERP_ORDERS_MAX'; if ($o -match '^\d+$') { $max = [int]$o }
+  if ($rows.Count -gt $max) { Log ("ERP: {0} ανοιχτές γραμμές -- πάνω από το όριο {1}, δεν ανεβαίνουν (ERP_ORDERS_MAX)" -f $rows.Count, $max); return }
   $run = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', $Inv)
   $size = 2000
   for ($i = 0; $i -lt $rows.Count; $i += $size) {
@@ -1510,7 +1542,7 @@ try { Sync-ItemPack } catch { Log ("Παλέτες / συσκευασίες: " +
 try { Sync-Positions } catch { Log ("Θέσεις WMS: " + $_) }
 try { Sync-LotReceipts } catch { Log ("Εισαγωγές παρτίδων: " + $_) }
 try { Sync-Partners } catch { Log ("Πελάτες / προμηθευτές: " + $_) }
-try { Sync-ErpOrders -force } catch { Log ("ERP παραγγελίες: " + $_) }
+try { Sync-ErpOrders } catch { Log ("ERP παραγγελίες: " + $_) }
 Send-RelocationReport
 try { Send-Outbox } catch { Log ("Email: " + $_) }
 foreach ($oc in 'SALEXPORTCL', 'SALEXPORTLS') { try { Sync-Orders $oc } catch { Log ("Orders $($oc): " + $_) } }

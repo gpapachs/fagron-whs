@@ -221,11 +221,14 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   const base = useMemo(() => evals.filter((e) => (!cat || e.cat === cat) && (!series || e.series === series) && (flo || e.state !== "flo") && (missing || e.state !== "missing") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, missing, diffOnly, cat, series]);
   const custs = useMemo(() => groupByCustomer(base), [base]);
   const t = q.trim().toLowerCase();
+  const cq = cust.trim().toLowerCase();
+  const custMatch = (e: { customer: string; partnerCode: string }) =>
+    !cq || e.customer.toLowerCase() === cq || e.customer.toLowerCase().includes(cq) || e.partnerCode.toLowerCase().startsWith(cq);
   const shown = useMemo(() => {
     const g = groupByCustomer(
       base.filter(
         (e) =>
-          (!cust || e.customer === cust) &&
+          custMatch(e) &&
           (state === "all" || e.state === state) &&
           (!t || [e.doc, e.item, e.description, e.customer, e.invoice, ...e.clLists.map((l) => l.list_no)].some((x) => x.toLowerCase().includes(t)))
       )
@@ -277,7 +280,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
       <span className="oo-arrow">{sort?.key === key ? (sort.dir === 1 ? " ▲" : " ▼") : ""}</span>
     </th>
   );
-  const inScope = base.filter((e) => !cust || e.customer === cust);
+  const inScope = base.filter((e) => custMatch(e));
   const cnt = (s: OOState) => (s === "flo" ? evals : inScope).filter((e) => e.state === s).length;
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -386,16 +389,26 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
         </div>
 
         <div className="st-filters an-filters">
-          <label className="field">
+          <label className="field oo-cust">
             Πελάτης
-            <select value={cust} onChange={(e) => setCust(e.target.value)}>
-              <option value="">Όλοι ({custs.length})</option>
+            <input
+              list="oo-custs"
+              value={cust}
+              onChange={(e) => setCust(e.target.value)}
+              placeholder={`όνομα ή κωδικός (${custs.length} πελάτες)`}
+            />
+            {cust && (
+              <button type="button" className="oo-x" onClick={() => setCust("")} title="Καθαρισμός πελάτη">
+                ✕
+              </button>
+            )}
+            <datalist id="oo-custs">
               {custs.map((c) => (
                 <option key={c.customer} value={c.customer}>
-                  {c.customer} ({c.lines.length})
+                  {[c.lines[0]?.partnerCode, `${c.lines.length} γραμμές`].filter(Boolean).join(" · ")}
                 </option>
               ))}
-            </select>
+            </datalist>
           </label>
           {source === "erp" && (
             <>

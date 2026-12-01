@@ -1793,3 +1793,6 @@ input:disabled { opacity: .75; }
 .oo-src button { border: 0; background: var(--surface); padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; color: var(--ink-dim); }
 .oo-src button.on { background: var(--accent, #CE302C); color: #fff; font-weight: 700; }
 .oo-src button:disabled { opacity: 0.45; cursor: default; }
+.oo-cust { position: relative; min-width: 240px; }
+.oo-cust input { padding-right: 26px; }
+.oo-x { position: absolute; right: 6px; bottom: 7px; border: 0; background: none; color: var(--ink-dim); cursor: pointer; font-size: 12px; }
