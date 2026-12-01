@@ -9,11 +9,13 @@ import RfqForm, { emptyRfq, type Draft } from "@/components/logistics/RfqForm";
 import RfqDetail from "@/components/logistics/RfqDetail";
 import CarriersTab from "@/components/logistics/CarriersTab";
 import PartnersTab, { type Partner } from "@/components/logistics/PartnersTab";
+import TransfersTab from "@/components/logistics/TransfersTab";
+import { createClient } from "@/lib/supabase/client";
 import { loadLogistics, type LogData } from "@/components/logistics/data";
 import { useCoalesced, useWmsLive } from "@/lib/live";
 import { dmy, DIR_TXT, MODE_TXT, route, STATUS_TONE, STATUS_TXT, type Direction, type Rfq } from "@/lib/logistics";
 
-type Tab = "open" | "transit" | "done" | "saved" | "carriers" | "partners";
+type Tab = "open" | "transit" | "done" | "saved" | "carriers" | "partners" | "transfers";
 const fm = (n: number | null | undefined) => (n == null ? "" : n.toLocaleString("el-GR", { maximumFractionDigits: 2 }));
 
 /** Νέο αίτημα με τα στοιχεία πελάτη (εξαγωγή: παραλήπτης) ή προμηθευτή (εισαγωγή: αποστολέας) */
@@ -45,10 +47,13 @@ export default function LogisticsBoard({ userEmail, role }: { userEmail: string 
   const [q, setQ] = useState("");
   const [dir, setDir] = useState<"" | Direction>("");
   const [flash, setFlash] = useState(0);
+  const [trOpen, setTrOpen] = useState<number | null>(null);
 
   async function load() {
     try {
       setData(await loadLogistics());
+      const tr = await createClient().from("transfers").select("id", { count: "exact", head: true }).in("status", ["draft", "sent"]);
+      setTrOpen(tr.count ?? 0);
     } catch (e) {
       setError(`Η φόρτωση απέτυχε: ${(e as Error).message}`);
     }
@@ -57,7 +62,8 @@ export default function LogisticsBoard({ userEmail, role }: { userEmail: string 
     load();
     // άνοιγμα συγκεκριμένου αιτήματος από το URL (#RFQ-…)
     const h = decodeURIComponent(window.location.hash.slice(1));
-    if (h) setSel(h);
+    if (h === "transfers") setTab("transfers");
+    else if (h) setSel(h);
   }, []);
   const reload = useCoalesced(() => {
     load();
@@ -96,7 +102,7 @@ export default function LogisticsBoard({ userEmail, role }: { userEmail: string 
   };
 
   const ql = q.trim().toUpperCase();
-  const list = (tab === "carriers" || tab === "partners" ? [] : groups[tab]).filter(
+  const list = (tab === "carriers" || tab === "partners" || tab === "transfers" ? [] : groups[tab]).filter(
     (r) => (!dir || r.direction === dir) && (!ql || [r.ref, r.customer, r.order_ref, r.from_city, r.to_city, r.from_country, r.to_country, r.goods, r.tracking_no].some((x) => x?.toUpperCase().includes(ql)))
   );
   const cs = useColSort<Rfq>(
@@ -182,10 +188,13 @@ export default function LogisticsBoard({ userEmail, role }: { userEmail: string 
                   hint: savings.length ? `${savings.length} αιτήματα · −${fm(savedBase ? (savedTotal / savedBase) * 100 : 0)}% από τις αρχικές χαμηλότερες` : "Από τους γύρους τιμής-στόχου",
                 },
                 { key: "partners", label: "Πελάτες / Προμηθευτές", value: "WMS", tone: "neutral", hint: "Ελλάδα / εξωτερικό, από το WMS" },
+                { key: "transfers", label: "Ενδοδιακινήσεις", value: trOpen ?? "…", tone: "orange", hint: "Δελτία μεταξύ των αποθηκών μας (ανοιχτά)" },
               ]}
             />
             {tab === "carriers" ? (
               data && <CarriersTab data={data} userEmail={userEmail} reload={load} />
+            ) : tab === "transfers" ? (
+              <TransfersTab userEmail={userEmail} tick={flash} />
             ) : tab === "partners" ? (
               <PartnersTab userEmail={userEmail} onNew={(d, p) => (setCreating(fromPartner(d, p)), setSel(null))} />
             ) : (

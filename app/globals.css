@@ -1772,3 +1772,15 @@ input:disabled { opacity: .75; }
 .lb-ctable .c-org { min-width: 110px; }
 .lb-src { font-size: 10.5px; color: var(--ink-dim); margin-top: 1px; }
 .lb-src.bad { color: var(--occupied); font-weight: 700; }
+/* δελτία ενδοδιακίνησης */
+.tr-item { position: relative; min-width: 120px; }
+.tr-hits { position: absolute; z-index: 30; top: 100%; left: 0; width: min(440px, 80vw); max-height: 280px; overflow: auto; margin: 2px 0 0; padding: 4px 0; list-style: none; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 14%); }
+.tr-hits li { padding: 5px 10px; font-size: 13px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tr-hits li:hover { background: var(--surface-2); }
+.tr-lines td { vertical-align: top; }
+.tr-lines td:nth-child(3) input { min-width: 200px; }
+.tr-lines td:nth-child(4) select, .tr-lines td:nth-child(4) input { min-width: 150px; }
+.tr-pos { font-size: 11px; margin-top: 2px; }
+.tr-swap { align-self: flex-end; margin-bottom: 4px; }
+.tr-acts { white-space: nowrap; }
+.tr-acts .btn { margin-left: 4px; }
