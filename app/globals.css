@@ -1815,3 +1815,5 @@ input:disabled { opacity: .75; }
 .oo-pick-msg { margin: 0; font-size: 12px; }
 .sh-badge.unsynced, .sh-state.unsynced { background: rgba(100, 116, 139, 0.15); color: #475569; }
 .oo-unsync { color: #b45309; font-weight: 700; }
+.oo-plan { font-size: 12px; white-space: nowrap; }
+.oo-plan .done { color: var(--free, #15803d); }

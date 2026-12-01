@@ -88,7 +88,7 @@ const str = (v: unknown) => {
   const s = String(v).trim();
   return /^#N\/A$/i.test(s) ? "" : s;
 };
-export const cleanDoc = (s: string) => s.replace(/\s+/g, "").toUpperCase();
+export const cleanDoc = (s: string): string => s.replace(/\s+/g, "").toUpperCase();
 
 /** εντοπισμός γραμμής επικεφαλίδων (Tradecode + Item Code) και ανάγνωση γραμμών */
 export function parseOpenOrders(file: OOFile): OORow[] {
@@ -313,8 +313,8 @@ type Any = any;
 const q = (n: number) => n.toLocaleString("el-GR", { maximumFractionDigits: 3 });
 const d8 = (s: string | null) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : "");
 
-export function openOrdersWorkbook(XLSX: Any, file: OOFile, ev: OOEval[], fileName: string) {
-  const extra = ["WMS κατάσταση", "Εκτελέστηκε από το Pending", "Ανοιχτό στο WMS", "Λίστες CL (εκτελεσμένες)", "Απόθεμα WMS", "Σημείωση WMS"];
+export function openOrdersWorkbook(XLSX: Any, file: OOFile, ev: OOEval[], fileName: string, more: { header: string; value: (e: OOEval) => string | number }[] = []) {
+  const extra = ["WMS κατάσταση", "Εκτελέστηκε από το Pending", "Ανοιχτό στο WMS", "Λίστες CL (εκτελεσμένες)", "Απόθεμα WMS", "Σημείωση WMS", ...more.map((m) => m.header)];
   const out = (list: OOEval[]) => [
     [...file.headers, ...extra],
     ...list.map((e) => [
@@ -325,9 +325,10 @@ export function openOrdersWorkbook(XLSX: Any, file: OOFile, ev: OOEval[], fileNa
       e.clLists.map((l) => `${l.list_no} · ${q(l.qty)} · ${d8(l.date)}${l.collected ? " · collected" : ""}`).join(" | "),
       e.state === "flo" ? "" : e.stock,
       e.note,
+      ...more.map((m) => m.value(e)),
     ]),
   ];
-  const widths = [...file.headers.map((h) => ({ wch: Math.min(28, Math.max(9, h.length + 2)) })), { wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 44 }, { wch: 11 }, { wch: 40 }];
+  const widths = [...file.headers.map((h) => ({ wch: Math.min(28, Math.max(9, h.length + 2)) })), { wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 44 }, { wch: 11 }, { wch: 40 }, ...more.map(() => ({ wch: 50 }))];
   const wb = XLSX.utils.book_new();
   const add = (name: string, list: OOEval[]) => {
     const ws = XLSX.utils.aoa_to_sheet(out(list));

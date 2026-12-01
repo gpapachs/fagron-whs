@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppBar from "@/components/AppBar";
 import KpiTiles from "@/components/KpiTiles";
 import CustomerPicker, { custKey } from "@/components/openorders/CustomerPicker";
+import { parsePlan, planIndex, planSheetToFile, planSummary, type PlanRow } from "@/lib/prodPlan";
 import LivePill from "@/components/LivePill";
 import { createClient } from "@/lib/supabase/client";
 import { useCoalesced, useWmsLive } from "@/lib/live";
@@ -129,6 +130,9 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   const [missing, setMissing] = useState(true);
   const [selSet, setSelSet] = useState<Set<string>>(new Set());
   const [unsyncedOk, setUnsyncedOk] = useState(true);
+  const [plan, setPlan] = useState<{ file: OOFile; meta: Upload } | null>(null);
+  const [planF, setPlanF] = useState<"" | "yes" | "no">("");
+  const planRef = useRef<HTMLInputElement>(null);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
   const [custSort, setCustSort] = useState<"diff" | "name" | "lines">("diff");
   const [closed, setClosed] = useState<Set<string>>(new Set());
@@ -143,6 +147,7 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
       if (typeof s.diffOnly === "boolean") setDiffOnly(s.diffOnly);
       if (typeof s.missing === "boolean") setMissing(s.missing);
       if (typeof s.unsyncedOk === "boolean") setUnsyncedOk(s.unsyncedOk);
+      if (s.planF === "yes" || s.planF === "no") setPlanF(s.planF);
       if (Array.isArray(s.sel)) setSelSet(new Set(s.sel));
       if (s.sort) setSort(s.sort);
       if (s.custSort) setCustSort(s.custSort);
@@ -152,11 +157,11 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   }, []);
   useEffect(() => {
     try {
-      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort, source, cat, unsyncedOk, sel: [...selSet] }));
+      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, missing, sort, custSort, source, cat, unsyncedOk, planF, sel: [...selSet] }));
     } catch {
       /* τίποτα */
     }
-  }, [flo, diffOnly, missing, sort, custSort, source, cat, unsyncedOk, selSet]);
+  }, [flo, diffOnly, missing, sort, custSort, source, cat, unsyncedOk, planF, selSet]);
 
   const erpFile = useMemo(() => (erp && erp.lines.length ? erpToFile(erp.lines) : null), [erp]);
   const file = source === "erp" ? erpFile : excelFile;
@@ -171,10 +176,15 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
 
   const loadAll = useCallback(async () => {
     setError(null);
-    const [up, er] = await Promise.allSettled([
+    const [up, er, pl] = await Promise.allSettled([
       createClient().from("open_orders_upload").select("file_name, headers, rows, row_count, uploaded_by, uploaded_at").eq("id", 1).maybeSingle(),
       loadErp(),
+      createClient().from("production_plan_upload").select("file_name, headers, rows, row_count, uploaded_by, uploaded_at").eq("id", 1).maybeSingle(),
     ]);
+    if (pl.status === "fulfilled" && pl.value.data) {
+      const d = pl.value.data;
+      setPlan({ file: { headers: (d.headers as string[]) ?? [], rows: (d.rows as OOCell[][]) ?? [] }, meta: { file_name: d.file_name, row_count: d.row_count, uploaded_by: d.uploaded_by, uploaded_at: d.uploaded_at } });
+    } else setPlan(null);
     let ex: OOFile | null = null;
     if (up.status === "fulfilled" && up.value.data) {
       const data = up.value.data;
@@ -229,8 +239,18 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   });
 
   const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock, { unsyncedNotDiff: unsyncedOk }) : []), [rows, wms, stock, unsyncedOk]);
+  const planRows = useMemo<PlanRow[]>(() => {
+    if (!plan) return [];
+    try {
+      return parsePlan(plan.file);
+    } catch {
+      return [];
+    }
+  }, [plan]);
+  const planIdx = useMemo(() => planIndex(planRows), [planRows]);
+  const planOf = (e: { doc: string; item: string }) => planIdx.get(`${e.doc}|${e.item.toUpperCase()}`) ?? [];
   const seriesList = useMemo(() => [...new Set(evals.map((e) => e.series).filter(Boolean))].sort(), [evals]);
-  const base = useMemo(() => evals.filter((e) => (!cat || e.cat === cat) && (!series || e.series === series) && (flo || e.state !== "flo") && (missing || e.state !== "missing") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, missing, diffOnly, cat, series]);
+  const base = useMemo(() => evals.filter((e) => (!cat || e.cat === cat) && (!series || e.series === series) && (flo || e.state !== "flo") && (!planF || (planF === "yes") === planOf(e).length > 0) && (missing || e.state !== "missing") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, missing, diffOnly, cat, series, planF, planIdx]);
   const custs = useMemo(() => groupByCustomer(base), [base]);
   const t = q.trim().toLowerCase();
   const custMatch = (e: { customer: string; partnerCode: string }) => !selSet.size || selSet.has(custKey(e.partnerCode, e.customer));
@@ -330,12 +350,49 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
     }
   }
 
+  async function onPlanFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    setBusy("plan");
+    setError(null);
+    setNotice(null);
+    try {
+      const XLSX = await import("xlsx");
+      const wb = XLSX.read(await f.arrayBuffer(), { cellDates: true });
+      let pf: OOFile | null = null;
+      for (const n of wb.SheetNames) {
+        try {
+          pf = planSheetToFile(XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[n], { header: 1, raw: true, defval: null }));
+          break;
+        } catch {
+          /* επόμενο φύλλο */
+        }
+      }
+      if (!pf) throw new Error("Δεν βρέθηκε φύλλο με στήλες «Order Invoice» και «Code».");
+      const parsed = parsePlan(pf);
+      if (!parsed.length) throw new Error("Δεν βρέθηκαν γραμμές παραγωγής με παραγγελία.");
+      const { error: err } = await createClient()
+        .from("production_plan_upload")
+        .upsert({ id: 1, file_name: f.name, headers: pf.headers, rows: pf.rows, row_count: parsed.length, uploaded_by: userEmail, uploaded_at: new Date().toISOString() });
+      if (err) throw new Error(err.message);
+      setNotice(`Πλάνο παραγωγής: ${parsed.length} γραμμές από ${new Set(parsed.map((r) => r.doc)).size} παραγγελίες (${f.name}).`);
+      await loadAll();
+    } catch (er) {
+      setError(`Το πλάνο παραγωγής δεν φορτώθηκε: ${(er as Error).message}`);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function excel() {
     if (!file) return;
     setBusy("excel");
     try {
       const [XLSX, { openOrdersWorkbook }] = await Promise.all([import("xlsx"), import("@/lib/openOrders")]);
-      const { wb, fileName } = openOrdersWorkbook(XLSX, file, evals, source === "erp" ? "open-orders-ERP" : (upload?.file_name ?? "open-orders"));
+      const { wb, fileName } = openOrdersWorkbook(XLSX, file, evals, source === "erp" ? "open-orders-ERP" : (upload?.file_name ?? "open-orders"), [
+        { header: "Πλάνο παραγωγής", value: (e) => planSummary(planOf(e)) },
+      ]);
       XLSX.writeFile(wb, fileName);
     } finally {
       setBusy(null);
@@ -386,11 +443,21 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                 </>
               ) : null}
             </p>
+            {plan && (
+              <p className="dim sh-src">
+                Πλάνο παραγωγής: <b>{plan.meta.file_name ?? "Excel"}</b> · {plan.meta.row_count} γραμμές · ανέβασμα {relDate(plan.meta.uploaded_at)}
+                {plan.meta.uploaded_by ? ` · ${displayUser(plan.meta.uploaded_by)}` : ""}
+              </p>
+            )}
           </div>
           <div className="st-actions">
             <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls" hidden onChange={onFile} />
             <button type="button" className="btn primary" onClick={() => fileRef.current?.click()} disabled={busy === "upload"}>
               {busy === "upload" ? "Φόρτωση…" : "Ανέβασμα Excel"}
+            </button>
+            <input ref={planRef} type="file" accept=".xlsx,.xlsm,.xls" hidden onChange={onPlanFile} />
+            <button type="button" className="btn ghost" onClick={() => planRef.current?.click()} disabled={busy === "plan"} title="Excel «Production plan» (στήλες Order Invoice, Code, Qty for Production …)">
+              {busy === "plan" ? "Πλάνο…" : "Πλάνο παραγωγής"}
             </button>
             <button type="button" className="btn ghost" onClick={excel} disabled={!!busy || !evals.length} title="Οι στήλες του αρχείου + αποτέλεσμα WMS (φύλλα: Εκτελέστηκαν, Όλες, Σύνοψη)">
               {busy === "excel" ? "Excel…" : "Excel"}
@@ -449,6 +516,16 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               <option value="name">Αλφαβητικά</option>
             </select>
           </label>
+          {plan && (
+            <label className="field">
+              Παραγωγή
+              <select value={planF} onChange={(e) => setPlanF(e.target.value as typeof planF)}>
+                <option value="">Όλες</option>
+                <option value="yes">Με πλάνο παραγωγής</option>
+                <option value="no">Χωρίς πλάνο παραγωγής</option>
+              </select>
+            </label>
+          )}
           <label className="st-check" title="Αν η εκτέλεση έγινε με λίστα SALEXPORTCL που δεν έχει συγχρονιστεί ακόμα στο ERP, η γραμμή δεν μετράει ως διαφορά (κατάσταση «όχι συγχρονισμένη»)">
             <input type="checkbox" checked={unsyncedOk} onChange={(e) => setUnsyncedOk(e.target.checked)} /> Μη συγχρονισμένες CL δεν είναι διαφορά
           </label>
@@ -555,13 +632,14 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                           {th("exec", "Εκτέλεση WMS")}
                           {th("open", "Ανοιχτό WMS", "num")}
                           {th("stock", "Απόθεμα", "num")}
+                          {plan && <th>Παραγωγή</th>}
                           {th("request", "Request / σχόλια")}
                         </tr>
                       </thead>
                       {byDoc(c.lines).map(([doc, dl]) => (
                       <tbody key={doc} className="oo-doc">
                         <tr className="oo-dochead">
-                          <td colSpan={10}>
+                          <td colSpan={plan ? 11 : 10}>
                             <b className="mono">{doc}</b>
                             {dl[0].series && <span className="dim"> · {dl[0].series}</span>}
                             {dl[0].date && <span> · {dl[0].date}</span>}
@@ -630,6 +708,19 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                             <td className="num" data-label="Απόθεμα">
                               {l.state === "flo" ? <span className="dim">—</span> : fq(l.stock)}
                             </td>
+                            {plan && (
+                              <td data-label="Παραγωγή" className="oo-plan">
+                                {planOf(l).map((p, i) => (
+                                  <div key={i} className={p.completed ? "done" : ""} title={[p.state && `State ${p.state}`, p.comments, p.release && `Release ${p.release}`].filter(Boolean).join(" · ")}>
+                                    {p.prodDate} · <b>{fq(p.qty)}</b>
+                                    {p.produced != null && p.produced !== p.qty ? <span className="dim"> (παρήχθ. {fq(p.produced)})</span> : null}
+                                    {p.completed ? " ✓" : ""}
+                                    {p.batch && <div className="dim">{p.batch}</div>}
+                                  </div>
+                                ))}
+                                {!planOf(l).length && <span className="dim">—</span>}
+                              </td>
+                            )}
                             <td data-label="Request / σχόλια" className="sh-notes">
                               {l.request && <div>Req. {l.request}</div>}
                               {l.orderStatus && <div className="sh-req">{l.orderStatus}</div>}
