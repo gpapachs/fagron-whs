@@ -1784,3 +1784,8 @@ input:disabled { opacity: .75; }
 .tr-swap { align-self: flex-end; margin-bottom: 4px; }
 .tr-acts { white-space: nowrap; }
 .tr-acts .btn { margin-left: 4px; }
+/* open orders: ταξινόμηση */
+.oo-sort { cursor: pointer; user-select: none; white-space: nowrap; }
+.oo-sort:hover { color: var(--accent, #CE302C); }
+.oo-sort.on { color: var(--accent, #CE302C); }
+.oo-arrow { font-size: 10px; }

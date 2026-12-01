@@ -24,6 +24,14 @@ import {
 
 type Upload = { file_name: string | null; row_count: number; uploaded_by: string | null; uploaded_at: string };
 const LSKEY = "openorders.v1";
+type SortKey = "date" | "doc" | "item" | "description" | "pending" | "state" | "exec" | "open" | "stock" | "request";
+const DIFF: OOState[] = ["done", "partial", "missing"];
+const STATE_RANK: Record<OOState, number> = { done: 0, partial: 1, missing: 2, open: 3, flo: 4 };
+/** dd/mm/yyyy → yyyymmdd για σύγκριση */
+const dkey = (s: string) => {
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  return m ? `${m[3]}${m[2].padStart(2, "0")}${m[1].padStart(2, "0")}` : s;
+};
 const fq = (n: number | null | undefined) => (n == null ? "" : n.toLocaleString("el-GR", { maximumFractionDigits: 3 }));
 const fdt = (s: string | null) => (s ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(2, 4)}` : "");
 
@@ -80,6 +88,9 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   const [state, setState] = useState<"all" | OOState>("all");
   const [q, setQ] = useState("");
   const [flo, setFlo] = useState(false);
+  const [diffOnly, setDiffOnly] = useState(false);
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
+  const [custSort, setCustSort] = useState<"diff" | "name" | "lines">("diff");
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -87,17 +98,20 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
     try {
       const s = JSON.parse(window.localStorage.getItem(LSKEY) ?? "{}");
       if (typeof s.flo === "boolean") setFlo(s.flo);
+      if (typeof s.diffOnly === "boolean") setDiffOnly(s.diffOnly);
+      if (s.sort) setSort(s.sort);
+      if (s.custSort) setCustSort(s.custSort);
     } catch {
       /* τίποτα */
     }
   }, []);
   useEffect(() => {
     try {
-      window.localStorage.setItem(LSKEY, JSON.stringify({ flo }));
+      window.localStorage.setItem(LSKEY, JSON.stringify({ flo, diffOnly, sort, custSort }));
     } catch {
       /* τίποτα */
     }
-  }, [flo]);
+  }, [flo, diffOnly, sort, custSort]);
 
   const rows = useMemo(() => {
     if (!file) return null;
@@ -155,20 +169,64 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
   });
 
   const evals = useMemo(() => (rows ? evaluateOpenOrders(rows, wms, stock) : []), [rows, wms, stock]);
-  const base = useMemo(() => evals.filter((e) => flo || e.state !== "flo"), [evals, flo]);
+  const base = useMemo(() => evals.filter((e) => (flo || e.state !== "flo") && (!diffOnly || DIFF.includes(e.state))), [evals, flo, diffOnly]);
   const custs = useMemo(() => groupByCustomer(base), [base]);
   const t = q.trim().toLowerCase();
-  const shown = useMemo(
-    () =>
-      groupByCustomer(
-        base.filter(
-          (e) =>
-            (!cust || e.customer === cust) &&
-            (state === "all" || e.state === state) &&
-            (!t || [e.doc, e.item, e.description, e.customer, e.invoice, ...e.clLists.map((l) => l.list_no)].some((x) => x.toLowerCase().includes(t)))
-        )
-      ),
-    [base, cust, state, t]
+  const shown = useMemo(() => {
+    const g = groupByCustomer(
+      base.filter(
+        (e) =>
+          (!cust || e.customer === cust) &&
+          (state === "all" || e.state === state) &&
+          (!t || [e.doc, e.item, e.description, e.customer, e.invoice, ...e.clLists.map((l) => l.list_no)].some((x) => x.toLowerCase().includes(t)))
+      )
+    );
+    if (custSort === "name") g.sort((a, b) => a.customer.localeCompare(b.customer, "el"));
+    else if (custSort === "lines") g.sort((a, b) => b.lines.length - a.lines.length || a.customer.localeCompare(b.customer, "el"));
+    if (!sort) return g;
+    const val = (e: (typeof g)[number]["lines"][number]): string | number => {
+      switch (sort.key) {
+        case "date":
+          return dkey(e.date);
+        case "doc":
+          return e.doc;
+        case "item":
+          return e.item;
+        case "description":
+          return e.description;
+        case "pending":
+          return e.pending ?? 0;
+        case "state":
+          return STATE_RANK[e.state] * 1e9 - e.doneQty;
+        case "exec":
+          return e.clLists[0]?.date ?? "";
+        case "open":
+          return e.openWms ?? -1;
+        case "stock":
+          return e.stock;
+        case "request":
+          return dkey(e.request);
+      }
+    };
+    return g.map((c) => ({
+      ...c,
+      lines: [...c.lines].sort((a, b) => {
+        const x = val(a);
+        const y = val(b);
+        const r = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "el", { numeric: true });
+        return r * sort.dir || a.idx - b.idx;
+      }),
+    }));
+  }, [base, cust, state, t, sort, custSort]);
+  const th = (key: SortKey, label: string, cls = "") => (
+    <th
+      className={`oo-sort ${cls} ${sort?.key === key ? "on" : ""}`}
+      onClick={() => setSort((cur) => (cur?.key !== key ? { key, dir: key === "pending" || key === "stock" || key === "open" ? -1 : 1 } : cur.dir === 1 ? { key, dir: -1 } : cur.dir === -1 && (key === "pending" || key === "stock" || key === "open") ? { key, dir: 1 } : null))}
+      title="Ταξινόμηση (ξανά κλικ: αντίστροφα / καμία)"
+    >
+      {label}
+      <span className="oo-arrow">{sort?.key === key ? (sort.dir === 1 ? " ▲" : " ▼") : ""}</span>
+    </th>
   );
   const inScope = base.filter((e) => !cust || e.customer === cust);
   const cnt = (s: OOState) => (s === "flo" ? evals : inScope).filter((e) => e.state === s).length;
@@ -274,6 +332,17 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
             Αναζήτηση
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ΠΑΡ, κωδικός, περιγραφή, PO, λίστα" />
           </label>
+          <label className="field">
+            Σειρά πελατών
+            <select value={custSort} onChange={(e) => setCustSort(e.target.value as typeof custSort)}>
+              <option value="diff">Πρώτα όσοι έχουν διαφορές</option>
+              <option value="lines">Περισσότερες γραμμές</option>
+              <option value="name">Αλφαβητικά</option>
+            </select>
+          </label>
+          <label className="st-check" title="Μόνο γραμμές όπου το WMS διαφέρει από το Excel: Εκτελέστηκαν, Μερικώς, Όχι στο WMS">
+            <input type="checkbox" checked={diffOnly} onChange={(e) => setDiffOnly(e.target.checked)} /> Μόνο με διαφορά
+          </label>
           <label className="st-check" title={OO_STATE_HINT.flo}>
             <input type="checkbox" checked={flo} onChange={(e) => setFlo(e.target.checked)} /> Και οι FLO ({cnt("flo")})
           </label>
@@ -284,6 +353,9 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               setCust("");
               setState("all");
               setQ("");
+              setDiffOnly(false);
+              setSort(null);
+              setCustSort("diff");
             }}
           >
             Καθαρισμός
@@ -309,7 +381,11 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
               ]}
             />
             <div className="an-bar">
-              <span className="dim">{flo ? "Μαζί οι παραγγελίες FLO" : "Χωρίς τις παραγγελίες FLO (εκτός WMS)"}</span>
+              <span className="dim">
+                {diffOnly ? "Μόνο γραμμές με διαφορά Excel ↔ WMS · " : ""}
+                {flo ? "Μαζί οι παραγγελίες FLO" : "Χωρίς τις παραγγελίες FLO (εκτός WMS)"}
+                {sort ? " · ταξινόμηση με κλικ στις επικεφαλίδες" : " · κλικ σε επικεφαλίδα για ταξινόμηση"}
+              </span>
               <span className="an-right">
                 <button type="button" className="btn ghost sm" onClick={() => setClosed(new Set())}>
                   Άνοιγμα όλων
@@ -340,16 +416,16 @@ export default function OpenOrdersBoard({ userEmail, role }: { userEmail: string
                     <table className="st-table st-cards sh-table">
                       <thead>
                         <tr>
-                          <th>Ημ/νία</th>
-                          <th>ΠΑΡ / PO</th>
-                          <th>Κωδικός</th>
-                          <th>Περιγραφή</th>
-                          <th className="num">Pending</th>
-                          <th>Κατάσταση</th>
-                          <th>Εκτέλεση WMS</th>
-                          <th className="num">Ανοιχτό WMS</th>
-                          <th className="num">Απόθεμα</th>
-                          <th>Request / σχόλια</th>
+                          {th("date", "Ημ/νία")}
+                          {th("doc", "ΠΑΡ / PO")}
+                          {th("item", "Κωδικός")}
+                          {th("description", "Περιγραφή")}
+                          {th("pending", "Pending", "num")}
+                          {th("state", "Κατάσταση")}
+                          {th("exec", "Εκτέλεση WMS")}
+                          {th("open", "Ανοιχτό WMS", "num")}
+                          {th("stock", "Απόθεμα", "num")}
+                          {th("request", "Request / σχόλια")}
                         </tr>
                       </thead>
                       <tbody>
