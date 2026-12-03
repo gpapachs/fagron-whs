@@ -1824,3 +1824,13 @@ input:disabled { opacity: .75; }
 .sh-dochead:hover td { filter: brightness(0.97); }
 .sh-dochead .sh-caret { display: inline-block; width: 1em; color: var(--ink-dim); }
 .sh-dochead .sh-state { margin-left: 8px; font-size: 12px; }
+
+/* Αποστολές: απόθεμα χωρίς παραγγελία στο Excel */
+.sh-cust.sh-free { border-left-color: var(--reserved); margin-top: 20px; }
+.sh-badge.free { background: var(--reserved-bg); color: var(--reserved); }
+.sh-freebody { border-top: 1px solid var(--border); }
+.sh-freebody .an-bar { padding: 8px 14px; margin: 0; flex-wrap: wrap; gap: 8px; }
+.sh-freebody .st-tablewrap { margin: 0; border-radius: 0; overflow-x: auto; max-width: 100%; }
+.sh-freebody .rp-hint, .sh-freebody .rp-notice { margin: 8px 14px; }
+.sh-free .sh-table td:nth-child(5), .sh-free .sh-table td:nth-child(6) { white-space: nowrap; }
+.sh-freecont td { border-top-style: dotted; }

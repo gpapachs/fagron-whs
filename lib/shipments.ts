@@ -322,3 +322,29 @@ export function evaluateShipments(
   }
   return [...custs.values()].sort((a, b) => a.sheet.localeCompare(b.sheet));
 }
+
+/** Χώροι που δεν θεωρούνται διαθέσιμο απόθεμα (δείγματα, επιστροφές, τεχνικό τμήμα) */
+export const UNAVAILABLE_AREA_RE = /^samples$|reference samples|δείγματα|επιστροφ|technical/i;
+export type FreeStock = { item: string; description: string; total: number; positions: StockPos[] };
+
+/**
+ * Απόθεμα χωρίς παραγγελία: κωδικοί με απόθεμα στο WMS (όλες οι διαθέσιμες θέσεις) που δεν
+ * υπάρχουν σε καμία γραμμή του Excel (ούτε ως κωδικός ούτε ως bulk).
+ */
+export function unorderedStock(rows: Pick<ShipRow, "item" | "bulk">[], stock: (StockPos & { description?: string | null })[]): FreeStock[] {
+  const ordered = new Set(rows.flatMap((r) => [r.item, r.bulk].filter(Boolean)));
+  const m = new Map<string, FreeStock>();
+  for (const s of stock) {
+    if (ordered.has(s.item) || !(s.qty > 0) || UNAVAILABLE_AREA_RE.test((s.area ?? "").trim())) continue;
+    const f = m.get(s.item) ?? { item: s.item, description: s.description ?? "", total: 0, positions: [] };
+    f.total += s.qty;
+    if (!f.description && s.description) f.description = s.description;
+    f.positions.push(s);
+    m.set(s.item, f);
+  }
+  for (const f of m.values()) f.positions.sort((x, y) => x.position.localeCompare(y.position) || (x.expiry ?? "9").localeCompare(y.expiry ?? "9"));
+  return [...m.values()].sort((a, b) => a.item.localeCompare(b.item));
+}
+
+/** οικογένειες κωδικών (πρώτα 2 ψηφία) που εμφανίζονται στο Excel */
+export const familiesOf = (rows: Pick<ShipRow, "item">[]) => [...new Set(rows.map((r) => r.item.slice(0, 2)))].sort();

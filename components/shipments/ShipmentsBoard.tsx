@@ -8,7 +8,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useCoalesced, useWmsLive } from "@/lib/live";
 import { relDate } from "@/lib/format";
 import { displayUser } from "@/lib/users";
-import { evaluateShipments, isoWeek, parseShipments, weekRank, type CustomerEval, type ExecLine, type LineState, type ShipRow, type StockPos } from "@/lib/shipments";
+import { evaluateShipments, familiesOf, isoWeek, parseShipments, unorderedStock, weekRank, type CustomerEval, type ExecLine, type FreeStock, type LineState, type ShipRow, type StockPos } from "@/lib/shipments";
 
 type Upload = { file_name: string | null; rows: number | null; source: string | null; uploaded_by: string | null; uploaded_at: string; file_mtime?: string | null };
 type Scope = "current" | "all" | number;
@@ -54,6 +54,34 @@ async function loadStockFor(codes: string[]): Promise<StockPos[]> {
     if (error) throw new Error(error.message);
     for (const r of (data as Record<string, unknown>[]) ?? [])
       out.push({ item: String(r.item), position: String(r.position ?? ""), area: (r.area as string) ?? null, lot: (r.lot as string) ?? null, expiry: (r.expiry as string) ?? null, qty: Number(r.qty) || 0 });
+  }
+  return out;
+}
+
+/** απόθεμα (όλες οι θέσεις) για οικογένειες κωδικών (π.χ. «16») ή για όλους (null) */
+async function loadStockFamilies(fams: string[] | null): Promise<(StockPos & { description: string | null })[]> {
+  const sb = createClient();
+  const out: (StockPos & { description: string | null })[] = [];
+  const groups = fams == null ? [null] : fams.length ? [fams] : [];
+  for (const g of groups) {
+    for (let from = 0; ; from += 5000) {
+      let qb = sb.from("wms_stock_v").select("item, position, area, lot, expiry, qty, description").gt("qty", 0);
+      if (g) qb = qb.or(g.map((f) => `item.like.${f}-*`).join(","));
+      const { data, error } = await qb.order("item").order("position").range(from, from + 4999);
+      if (error) throw new Error(error.message);
+      const rs = (data as Record<string, unknown>[]) ?? [];
+      for (const r of rs)
+        out.push({
+          item: String(r.item),
+          position: String(r.position ?? ""),
+          area: (r.area as string) ?? null,
+          lot: (r.lot as string) ?? null,
+          expiry: (r.expiry as string) ?? null,
+          qty: Number(r.qty) || 0,
+          description: (r.description as string) ?? null,
+        });
+      if (rs.length < 5000) break;
+    }
   }
   return out;
 }
@@ -114,6 +142,11 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
   // κλειστό όταν όλες οι γραμμές έχουν εκτελεστεί
   const [flip, setFlip] = useState<Map<string, boolean>>(new Map());
   const [sortBy, setSortBy] = useState<"order" | "week">("order");
+  // απόθεμα χωρίς παραγγελία στο Excel
+  const [freeOpen, setFreeOpen] = useState(true);
+  const [freeAll, setFreeAll] = useState(false);
+  const [freeRaw, setFreeRaw] = useState<(StockPos & { description: string | null })[] | null>(null);
+  const [freeErr, setFreeErr] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const current = isoWeek(new Date()).week;
 
@@ -182,7 +215,10 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
     orders.current = false;
     try {
       if (ord && !all && rows) setExec(await loadExec(docsOf(rows)));
-      if (all) await loadAll();
+      if (all) {
+        await loadAll();
+        if (freeOpen) await loadFreeRef.current();
+      }
       else if (items.length) {
         const fresh = await loadStockFor(items);
         const set = new Set(items);
@@ -193,6 +229,10 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
       /* επόμενο σήμα */
     }
   });
+  const freeRefresh = useCoalesced(async () => {
+    await loadFreeRef.current();
+  });
+  const loadFreeRef = useRef<() => Promise<void>>(async () => {});
   const codeSet = useMemo(() => new Set(codesOf(rows ?? [])), [rows]);
   const live = useWmsLive((sig) => {
     if (sig.key === "shipments" || sig.key === "stock_full") {
@@ -202,6 +242,7 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
       orders.current = true;
       flush();
     } else if (sig.key === "stock") {
+      if (freeOpen && sig.items.some((i) => !codeSet.has(i) && (freeAll || fams.includes(i.slice(0, 2))))) freeRefresh();
       const mine = sig.items.filter((i) => codeSet.has(i));
       if (!mine.length) return;
       mine.forEach((i) => pending.current.add(i));
@@ -209,13 +250,37 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
     }
   });
 
+  const t = q.trim().toLowerCase();
+  const fams = useMemo(() => familiesOf(rows ?? []), [rows]);
+  const famKey = fams.join(",");
+  const loadFree = useCallback(async () => {
+    if (!rows) return;
+    try {
+      setFreeErr(null);
+      setFreeRaw(await loadStockFamilies(freeAll ? null : famKey ? famKey.split(",") : []));
+    } catch (er) {
+      setFreeErr(`Το απόθεμα χωρίς παραγγελία δεν φορτώθηκε: ${(er as Error).message}`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [famKey, freeAll, !!rows]);
+  useEffect(() => {
+    loadFreeRef.current = loadFree;
+    if (freeOpen) loadFree();
+  }, [freeOpen, loadFree]);
+  const free = useMemo<FreeStock[]>(() => (rows && freeRaw ? unorderedStock(rows, freeRaw) : []), [rows, freeRaw]);
+  const freeShown = useMemo(
+    () => free.filter((f) => !t || [f.item, f.description, ...f.positions.map((p) => `${p.position} ${p.area ?? ""} ${p.lot ?? ""}`)].some((x) => x.toLowerCase().includes(t))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [free, q]
+  );
+  const [freeLimit, setFreeLimit] = useState(200);
+
   const evals = useMemo<CustomerEval[]>(() => (rows ? evaluateShipments(rows, stock, { currentWeek: current, scope, includeNoWeek: noWeek, exec }) : []), [rows, stock, exec, current, scope, noWeek]);
   const weeks = useMemo(
     () => [...new Set((rows ?? []).map((r) => r.week).filter((w): w is number => w != null))].sort((a, b) => (weekRank(a, current) ?? 0) - (weekRank(b, current) ?? 0)),
     [rows, current]
   );
 
-  const t = q.trim().toLowerCase();
   const shown = useMemo(
     () =>
       evals
@@ -587,6 +652,99 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
                 )}
               </section>
             ))}
+
+            <section className="sh-cust sh-free">
+              <button type="button" className="sh-head" onClick={() => setFreeOpen((o) => !o)} aria-expanded={freeOpen}>
+                <span className="sh-name">
+                  <b>Απόθεμα χωρίς παραγγελία στο Excel</b>{" "}
+                  <span className="dim">κωδικοί με απόθεμα στο WMS που δεν υπάρχουν σε καμία γραμμή του Excel (ούτε ως bulk)</span>
+                </span>
+                {freeRaw && (
+                  <span className="sh-counts">
+                    <span className="sh-badge free" title="Κωδικοί">
+                      {t ? `${freeShown.length} / ${free.length}` : free.length}
+                    </span>
+                  </span>
+                )}
+                <span className="sh-caret">{freeOpen ? "▾" : "▸"}</span>
+              </button>
+              {freeOpen && (
+                <div className="sh-freebody">
+                  <div className="an-bar">
+                    <span className="dim">
+                      Όλες οι διαθέσιμες θέσεις (εκτός δειγμάτων, επιστροφών πελατών, τεχνικού τμήματος)
+                      {freeAll ? " · όλοι οι κωδικοί" : fams.length ? ` · οικογένειες του Excel: ${fams.join(", ")}` : ""}
+                      {t ? " · με το φίλτρο αναζήτησης" : ""}
+                    </span>
+                    <label className="st-check an-right">
+                      <input
+                        type="checkbox"
+                        checked={freeAll}
+                        onChange={(e) => {
+                          setFreeAll(e.target.checked);
+                          setFreeRaw(null);
+                          setFreeLimit(200);
+                        }}
+                      />{" "}
+                      Όλοι οι κωδικοί (όχι μόνο οι οικογένειες του Excel)
+                    </label>
+                  </div>
+                  {freeErr && <p className="rp-notice error">{freeErr}</p>}
+                  {!freeRaw && !freeErr && <p className="rp-hint">Φόρτωση αποθέματος…</p>}
+                  {freeRaw && !freeShown.length && <p className="rp-hint">Κανένας κωδικός με απόθεμα εκτός Excel.</p>}
+                  {freeRaw && freeShown.length > 0 && (
+                    <div className="st-tablewrap">
+                      <table className="st-table st-cards sh-table">
+                        <thead>
+                          <tr>
+                            <th>Θέση</th>
+                            <th>Περ. θέσης</th>
+                            <th>Κωδικός</th>
+                            <th>Περιγραφή</th>
+                            <th>Παρτίδα</th>
+                            <th>Λήξη</th>
+                            <th className="num">Ποσότητα</th>
+                            <th className="num">Σύνολο κωδικού</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {freeShown.slice(0, freeLimit).flatMap((f) =>
+                            f.positions.map((p, i) => (
+                              <tr key={`${f.item}-${i}`} className={i ? "sh-freecont" : undefined}>
+                                <td data-label="Θέση">
+                                  <span className="rack">{p.position}</span>
+                                </td>
+                                <td data-label="Περ. θέσης">{p.area || <span className="dim">—</span>}</td>
+                                <td data-label="Κωδικός">{i ? <span className="dim">{f.item}</span> : <b>{f.item}</b>}</td>
+                                <td data-label="Περιγραφή">{i ? <span className="dim">{f.description}</span> : f.description}</td>
+                                <td data-label="Παρτίδα" className="mono">
+                                  {p.lot || <span className="dim">—</span>}
+                                </td>
+                                <td data-label="Λήξη">{p.expiry ? fexp(p.expiry) : <span className="dim">—</span>}</td>
+                                <td className="num" data-label="Ποσότητα">
+                                  <b>{fq(p.qty)}</b>
+                                </td>
+                                <td className="num" data-label="Σύνολο κωδικού">
+                                  {i ? "" : fq(f.total)}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {freeShown.length > freeLimit && (
+                    <p className="rp-hint">
+                      Εμφανίζονται {freeLimit} από {freeShown.length} κωδικούς.{" "}
+                      <button type="button" className="btn ghost sm" onClick={() => setFreeLimit((n) => n + 500)}>
+                        Περισσότεροι
+                      </button>
+                    </p>
+                  )}
+                </div>
+              )}
+            </section>
           </>
         )}
       </div>
