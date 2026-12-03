@@ -9,7 +9,7 @@ import type { ComponentNeed, PickLine, ProductSettings, RecipeAnalysis, RecipePi
 import type { Job, JobStats } from "./jobs";
 import type { OrderEval } from "./sales";
 import type { CustomerEval } from "./shipments";
-import { routeSort, routeSortMulti } from "./route";
+import { routeSort, routeSortMulti } from "./route.ts";
 
 // όπως lib/users.ts (χωρίς import σε runtime): «alex@whs.local» → «alex»
 const displayUser = (e: string) => e.replace(/@whs\.local$/i, "");
