@@ -88,6 +88,13 @@ const docsOf = (rows: ShipRow[]) => [...new Set(rows.map((r) => r.doc.replace(/\
 
 const codesOf = (rows: ShipRow[]) => [...new Set(rows.flatMap((r) => [r.item, r.bulk].filter(Boolean)))];
 
+/** γραμμές (ήδη ταξινομημένες ανά ΠΑΡ) -> ομάδες ανά παραγγελία */
+function byOrder<T extends { doc: string }>(lines: T[]): [string, T[]][] {
+  const m = new Map<string, T[]>();
+  for (const l of lines) m.set(l.doc, [...(m.get(l.doc) ?? []), l]);
+  return [...m.entries()];
+}
+
 export default function ShipmentsBoard({ userEmail, role }: { userEmail: string | null; role: "admin" | "staff" }) {
   const [rows, setRows] = useState<ShipRow[] | null>(null);
   const [stock, setStock] = useState<StockPos[]>([]);
@@ -104,6 +111,7 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
   const [state, setState] = useState<"all" | LineState>("all");
   const [q, setQ] = useState("");
   const [closed, setClosed] = useState<Set<string>>(new Set());
+  const [sortBy, setSortBy] = useState<"order" | "week">("order");
   const fileRef = useRef<HTMLInputElement>(null);
   const current = isoWeek(new Date()).week;
 
@@ -216,8 +224,22 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
             (l) => (state === "all" || l.state === state) && (!t || [l.item, l.bulk, l.product, l.doc, l.po, c.customer, c.sheet].some((x) => x.toLowerCase().includes(t)))
           ),
         }))
-        .filter((c) => c.lines.length),
-    [evals, cust, state, t]
+        .filter((c) => c.lines.length)
+        .map((c) =>
+          sortBy === "order"
+            ? {
+                ...c,
+                // ανά παραγγελία (ΠΑΡ, μετά PO)· μέσα στην παραγγελία με τη σειρά του Excel
+                lines: [...c.lines].sort(
+                  (a, b) =>
+                    (a.doc || "~").localeCompare(b.doc || "~", "el", { numeric: true }) ||
+                    (a.po || "").localeCompare(b.po || "", "el", { numeric: true }) ||
+                    a.row_no - b.row_no
+                ),
+              }
+            : c
+        ),
+    [evals, cust, state, t, sortBy]
   );
   const tot = evals
     .filter((c) => !cust || c.sheet === cust)
@@ -355,6 +377,13 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
             Αναζήτηση
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="κωδικός, περιγραφή, ΠΑΡ, PO" />
           </label>
+          <label className="field">
+            Ταξινόμηση
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value as "order" | "week")}>
+              <option value="order">Ανά παραγγελία (ΠΑΡ)</option>
+              <option value="week">Εβδομάδα / σειρά Excel</option>
+            </select>
+          </label>
           <label className="st-check">
             <input type="checkbox" checked={noWeek} onChange={(e) => setNoWeek(e.target.checked)} /> Και γραμμές χωρίς εβδομάδα
           </label>
@@ -439,8 +468,31 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
                           <th>Σημειώσεις</th>
                         </tr>
                       </thead>
-                      <tbody>
-                        {c.lines.map((l) => (
+                      {(sortBy === "order" ? byOrder(c.lines) : [["", c.lines] as [string, typeof c.lines]]).map(([doc, dl]) => (
+                      <tbody key={doc || "all"} className={sortBy === "order" ? "oo-doc" : undefined}>
+                        {sortBy === "order" && (
+                          <tr className="oo-dochead">
+                            <td colSpan={11}>
+                              <b className="mono">{doc || "Χωρίς ΠΑΡ"}</b>
+                              {[...new Set(dl.map((l) => l.po).filter(Boolean))].length > 0 && <span> · PO {[...new Set(dl.map((l) => l.po).filter(Boolean))].join(", ")}</span>}
+                              {[...new Set(dl.map((l) => l.week).filter((w) => w != null))].length > 0 && (
+                                <span className="dim"> · {[...new Set(dl.map((l) => l.week).filter((w) => w != null))].map((w) => `W${w}`).join(" ")}</span>
+                              )}
+                              <span className="oo-doccnt">
+                                {dl.length} {dl.length === 1 ? "γραμμή" : "γραμμές"}
+                                {(["done", "ok", "partial", "none"] as LineState[]).map((k) => {
+                                  const n = dl.filter((l) => l.state === k).length;
+                                  return n ? (
+                                    <span key={k} className={`sh-badge ${k}`} title={STATE_TXT[k]}>
+                                      {n}
+                                    </span>
+                                  ) : null;
+                                })}
+                              </span>
+                            </td>
+                          </tr>
+                        )}
+                        {dl.map((l) => (
                           <tr key={`${l.sheet}-${l.row_no}`} className={`sh-row ${l.state}`}>
                             <td data-label="Εβδ.">{l.week ? `W${l.week}` : <span className="dim">—</span>}</td>
                             <td data-label="ΠΑΡ / PO">
@@ -516,6 +568,7 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
                           </tr>
                         ))}
                       </tbody>
+                      ))}
                     </table>
                   </div>
                 )}

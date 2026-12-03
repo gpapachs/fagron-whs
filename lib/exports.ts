@@ -9,6 +9,7 @@ import type { ComponentNeed, PickLine, ProductSettings, RecipeAnalysis, RecipePi
 import type { Job, JobStats } from "./jobs";
 import type { OrderEval } from "./sales";
 import type { CustomerEval } from "./shipments";
+import { routeSort, routeSortMulti } from "./route";
 
 // όπως lib/users.ts (χωρίς import σε runtime): «alex@whs.local» → «alex»
 const displayUser = (e: string) => e.replace(/@whs\.local$/i, "");
@@ -1014,7 +1015,8 @@ export function ordersPdf(jsPDF: JsPDFCtor, autoTable: AutoTableFn, fonts: PdfFo
       ...baseTable,
       startY: y + 3,
       head: [["#", "Κωδικός", "Περιγραφή", "Batch", "SN", "Ποσ.", "Θέση", "Coll."]],
-      body: g.lines.map((l, i) => [String(l.line_no ?? i + 1), l.item, l.description, l.lot, l.sn, q(l.qty ?? l.init_qty ?? 0), l.from_pos, l.collected ? "ΝΑΙ" : ""]),
+      // σειρά διαδρομής picker (το # μένει η γραμμή της λίστας)
+      body: routeSort(g.lines, (l) => l.from_pos).map((l, i) => [String(l.line_no ?? i + 1), l.item, l.description, l.lot, l.sn, q(l.qty ?? l.init_qty ?? 0), l.from_pos, l.collected ? "ΝΑΙ" : ""]),
       styles: { ...baseTable.styles, fontSize: 8.2 },
       columnStyles: {
         0: { cellWidth: 8, halign: "right" },
@@ -1086,8 +1088,10 @@ export function salesListPdf(jsPDF: JsPDFCtor, autoTable: AutoTableFn, fonts: Pd
   const W = doc.internal.pageSize.getWidth();
   const posTxt = (picks: { position: string; take: number; lot: string }[]) =>
     picks.map((p) => `${p.position}: ${q(p.take)}${p.lot ? ` · Π. ${p.lot}` : ""}`).join("\n");
-  orders.forEach((o, oi) => {
+  orders.forEach((o0, oi) => {
     if (oi > 0) doc.addPage();
+    // γραμμές με τη σειρά της διαδρομής του picker (πρώτη στάση κάθε γραμμής)· όσες δεν έχουν θέση στο τέλος
+    const o = { ...o0, lines: routeSortMulti(o0.lines, (l) => l.picks.map((p) => p.position)) };
     const h = o.head;
     doc.setFillColor(...(o.completed ? DIM : INK));
     doc.rect(14, 12, 3, 14, "F");

@@ -10,6 +10,7 @@
 //     αγνοούνται.
 //  2. Απόθεμα -- εξαγωγή WMS με επικεφαλίδες (Θέση, Περ.Θέσης, Είδος,
 //     Περ.Είδους, Ποσ1, ΜΜ1, ...), μία γραμμή ανά θέση/παρτίδα.
+import { routeSort } from "./route.ts";
 
 export type RecipeComponent = {
   code: string;
@@ -378,10 +379,10 @@ export function buildPicks(needs: ComponentNeed[], idx: StockIndex): PickLine[] 
       left = round(left - take);
     }
   }
-  // με σειρά θέσης, για να περπατηθεί η αποθήκη με τη σειρά
-  return picks.sort(
-    (a, b) =>
-      a.position.localeCompare(b.position, "el", { numeric: true }) || a.item.localeCompare(b.item)
+  // διαδρομή picker: κεντρική -> εξωτερική, διάδρομος, φιδωτά ανά διάδρομο, επίπεδο (lib/route)
+  return routeSort(
+    picks.sort((a, b) => a.item.localeCompare(b.item)),
+    (p) => p.position
   );
 }
 

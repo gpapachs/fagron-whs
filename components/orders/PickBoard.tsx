@@ -10,6 +10,7 @@ import { fullDate, relDate } from "@/lib/format";
 import { displayUser } from "@/lib/users";
 import type { OrderRow } from "@/lib/exports";
 import { siteOf, type Site, type SiteFilter } from "@/lib/site";
+import { routeSort } from "@/lib/route";
 import { loadAssignments, type Assignments } from "@/lib/assignments";
 import { AssignBadge } from "@/components/AssignControls";
 
@@ -24,8 +25,6 @@ type ListCard = { list: string; customer: string; date: string | null; lines: nu
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const fq = (n: number | null) => (n == null ? "" : n.toLocaleString("el-GR", { maximumFractionDigits: 3 }));
-const posKey = (p: string | null) => (p ?? "").replace(/\d+/g, (d) => d.padStart(4, "0"));
-
 /** γρήγορες επιλογές -> [από, έως] (συμπεριλαμβάνονται και οι δύο ημέρες) */
 function rangeOf(r: Range): [string, string] {
   const t = new Date();
@@ -222,7 +221,13 @@ export default function PickBoard({ userEmail, role }: { userEmail: string | nul
 
   const siteLines = useMemo(() => (lines ?? []).filter((r) => rowIn(r, siteF, true)), [lines, siteF, assign]); // eslint-disable-line react-hooks/exhaustive-deps
   const sorted = useMemo(
-    () => [...siteLines].sort((a, b) => Number(a.collected) - Number(b.collected) || posKey(a.from_pos).localeCompare(posKey(b.from_pos)) || (a.line_no ?? 0) - (b.line_no ?? 0)),
+    // διαδρομή picker (φιδωτά ανά διάδρομο) από ΟΛΕΣ τις θέσεις της λίστας, ώστε η σειρά να μην αλλάζει
+    // όσο τσεκάρονται γραμμές· οι συλλεγμένες πέφτουν στο τέλος
+    () =>
+      routeSort(
+        [...siteLines].sort((a, b) => (a.line_no ?? 0) - (b.line_no ?? 0)),
+        (r) => r.from_pos
+      ).sort((a, b) => Number(a.collected) - Number(b.collected)),
     [siteLines]
   );
   const shown = hideDone ? sorted.filter((r) => !r.collected) : sorted;
