@@ -207,11 +207,14 @@ export function planRelocation(rows: RelRow[], params: RelParams): RelPlan {
     return c === "movable" && skipped(r.pos) ? "fixed" : c;
   };
   const extra = Object.entries(params.posRoom ?? {});
-  const roomOf = (pos: string) => extra.find(([c]) => pos === c || pos.startsWith(`${c}.`))?.[1] ?? pos.split(".")[0];
+  const mappedRoom = (pos: string) => extra.find(([c]) => pos === c || pos.startsWith(`${c}.`))?.[1];
+  const roomOf = (pos: string) => mappedRoom(pos) ?? pos.split(".")[0];
+  // θέση που δηλώθηκε ρητά σε χώρο («Ανήκουν επίσης στον χώρο») μετράει εκεί, ακόμη κι αν ο
+  // αριθμός της είναι της εξωτερικής (π.χ. 100.00.00.00)
   const clsRow0 = (r: RelRow): AreaClass =>
     !room
       ? clsArea(r.area)
-      : siteOf(r.pos) === "external"
+      : mappedRoom(r.pos) == null && siteOf(r.pos) === "external"
         ? "offsite"
         : room === "*" || roomOf(r.pos) === room
           ? "movable"
