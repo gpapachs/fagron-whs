@@ -110,7 +110,9 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
   const [cust, setCust] = useState("");
   const [state, setState] = useState<"all" | LineState>("all");
   const [q, setQ] = useState("");
-  const [closed, setClosed] = useState<Set<string>>(new Set());
+  // ανοιχτό/κλειστό που άλλαξε ο χρήστης (c:<πελάτης>, o:<πελάτης>|<ΠΑΡ>)· αλλιώς ισχύει η προεπιλογή:
+  // κλειστό όταν όλες οι γραμμές έχουν εκτελεστεί
+  const [flip, setFlip] = useState<Map<string, boolean>>(new Map());
   const [sortBy, setSortBy] = useState<"order" | "week">("order");
   const fileRef = useRef<HTMLInputElement>(null);
   const current = isoWeek(new Date()).week;
@@ -293,11 +295,17 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
     }
   }
 
-  const toggle = (s: string) =>
-    setClosed((cur) => {
-      const n = new Set(cur);
-      if (n.has(s)) n.delete(s);
-      else n.add(s);
+  const allDone = (ls: { state: LineState }[]) => state !== "done" && ls.length > 0 && ls.every((l) => l.state === "done");
+  const isOpen = (key: string, lines: { state: LineState }[]) => flip.get(key) ?? !allDone(lines);
+  const toggle = (key: string, lines: { state: LineState }[]) =>
+    setFlip((cur) => new Map(cur).set(key, !isOpen(key, lines)));
+  const setAll = (open: boolean) =>
+    setFlip(() => {
+      const n = new Map<string, boolean>();
+      for (const c of shown) {
+        n.set(`c:${c.sheet}`, open);
+        if (open) for (const [doc] of byOrder(c.lines)) n.set(`o:${c.sheet}|${doc}`, true);
+      }
       return n;
     });
 
@@ -426,10 +434,10 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
                 {noWeek ? " · μαζί οι γραμμές χωρίς εβδομάδα" : ""}
               </span>
               <span className="an-right">
-                <button type="button" className="btn ghost sm" onClick={() => setClosed(new Set())}>
+                <button type="button" className="btn ghost sm" onClick={() => setAll(true)}>
                   Άνοιγμα όλων
                 </button>
-                <button type="button" className="btn ghost sm" onClick={() => setClosed(new Set(shown.map((c) => c.sheet)))}>
+                <button type="button" className="btn ghost sm" onClick={() => setAll(false)}>
                   Κλείσιμο όλων
                 </button>
               </span>
@@ -437,7 +445,7 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
             {!shown.length && <p className="rp-hint">Καμία γραμμή με αυτά τα φίλτρα.</p>}
             {shown.map((c) => (
               <section key={c.sheet} className={`sh-cust ${c.color}`}>
-                <button type="button" className="sh-head" onClick={() => toggle(c.sheet)} aria-expanded={!closed.has(c.sheet)}>
+                <button type="button" className="sh-head" onClick={() => toggle(`c:${c.sheet}`, c.lines)} aria-expanded={isOpen(`c:${c.sheet}`, c.lines)}>
                   <span className="sh-name">
                     <b>{c.sheet}</b> <span className="dim">{c.customer !== c.sheet ? c.customer : ""}</span>
                   </span>
@@ -448,9 +456,9 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
                     <span className="sh-badge partial">{c.partial}</span>
                     <span className="sh-badge none">{c.none}</span>
                   </span>
-                  <span className="sh-caret">{closed.has(c.sheet) ? "▸" : "▾"}</span>
+                  <span className="sh-caret">{isOpen(`c:${c.sheet}`, c.lines) ? "▾" : "▸"}</span>
                 </button>
-                {!closed.has(c.sheet) && (
+                {isOpen(`c:${c.sheet}`, c.lines) && (
                   <div className="st-tablewrap">
                     <table className="st-table st-cards sh-table">
                       <thead>
@@ -471,9 +479,14 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
                       {(sortBy === "order" ? byOrder(c.lines) : [["", c.lines] as [string, typeof c.lines]]).map(([doc, dl]) => (
                       <tbody key={doc || "all"} className={sortBy === "order" ? "oo-doc" : undefined}>
                         {sortBy === "order" && (
-                          <tr className="oo-dochead">
+                          <tr
+                            className="oo-dochead sh-dochead"
+                            onClick={() => toggle(`o:${c.sheet}|${doc}`, dl)}
+                            title={allDone(dl) ? "Όλες εκτελέστηκαν — κλικ για άνοιγμα/κλείσιμο" : "Κλικ για άνοιγμα/κλείσιμο"}
+                          >
                             <td colSpan={11}>
-                              <b className="mono">{doc || "Χωρίς ΠΑΡ"}</b>
+                              <span className="sh-caret">{isOpen(`o:${c.sheet}|${doc}`, dl) ? "▾" : "▸"}</span> <b className="mono">{doc || "Χωρίς ΠΑΡ"}</b>
+                              {allDone(dl) && <span className="sh-state done"> Εκτελέστηκε</span>}
                               {[...new Set(dl.map((l) => l.po).filter(Boolean))].length > 0 && <span> · PO {[...new Set(dl.map((l) => l.po).filter(Boolean))].join(", ")}</span>}
                               {[...new Set(dl.map((l) => l.week).filter((w) => w != null))].length > 0 && (
                                 <span className="dim"> · {[...new Set(dl.map((l) => l.week).filter((w) => w != null))].map((w) => `W${w}`).join(" ")}</span>
@@ -492,7 +505,7 @@ export default function ShipmentsBoard({ userEmail, role }: { userEmail: string 
                             </td>
                           </tr>
                         )}
-                        {dl.map((l) => (
+                        {(sortBy !== "order" || isOpen(`o:${c.sheet}|${doc}`, dl)) && dl.map((l) => (
                           <tr key={`${l.sheet}-${l.row_no}`} className={`sh-row ${l.state}`}>
                             <td data-label="Εβδ.">{l.week ? `W${l.week}` : <span className="dim">—</span>}</td>
                             <td data-label="ΠΑΡ / PO">

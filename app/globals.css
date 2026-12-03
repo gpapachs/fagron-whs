@@ -1819,3 +1819,8 @@ input:disabled { opacity: .75; }
 .oo-plan .done { color: var(--free, #15803d); }
 .oo-plan-st { font-weight: 700; color: #a16207; }
 .sh-badge.wmsonly, .sh-state.wmsonly { background: rgba(234, 88, 12, 0.14); color: #c2410c; }
+
+.sh-dochead { cursor: pointer; }
+.sh-dochead:hover td { filter: brightness(0.97); }
+.sh-dochead .sh-caret { display: inline-block; width: 1em; color: var(--ink-dim); }
+.sh-dochead .sh-state { margin-left: 8px; font-size: 12px; }
