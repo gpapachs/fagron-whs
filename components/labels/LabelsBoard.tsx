@@ -8,6 +8,7 @@ import { autoEnglish } from "@/lib/translate";
 import { useWmsLive } from "@/lib/live";
 import { DEFAULT_LABEL_OPTIONS, dataMatrixText, isAscii, pageSize, type AnyLabel, type CustomerLabel, type LabelData, type LabelOptions } from "@/lib/labels";
 import CustomerLabels from "@/components/labels/CustomerLabels";
+import PalletLabels from "@/components/labels/PalletLabels";
 import { loadCanvasFonts, pickPrinter, zebraDpi, zebraPrinters, zebraSend, type ZebraDevice } from "@/lib/zebra";
 import type { ProductSettings } from "@/lib/repack";
 
@@ -15,7 +16,7 @@ export type LabelProduct = { code: string; description: string; components: { co
 export type LotRow = { item: string; lot: string; expiry: string | null; position: string; qty: number };
 export type CatalogItem = { code: string; description: string; description_en: string };
 type WmsRow = { item: string; lot: string; serial: string; expiry: string | null; qty: number; positions: string };
-type Mode = "repack" | "all" | "customers";
+type Mode = "repack" | "all" | "customers" | "pallets";
 const LS_MODE = "labels.mode.v1";
 const fmtExp = (e: string | null) => (e ? `${e.slice(8, 10)}/${e.slice(5, 7)}/${e.slice(2, 4)}` : "");
 
@@ -563,7 +564,13 @@ export default function LabelsBoard({
           <div className="titleblock">
             <h1>Ετικέτες</h1>
             <p>
-              Ετικέτα 70 × 35 mm σε προεκτυπωμένο χαρτί (λογότυπο και διεύθυνση υπάρχουν ήδη). Εκτυπωτής: <b>{PRINTER_HINT}</b>.
+              {mode === "pallets" ? (
+                <>Ετικέτα παλέτας / θέσης 99 × 150 mm με barcode (Code 128) — μόνο η θέση ή η θέση με το απόθεμά της, μία ετικέτα ανά κωδικό.</>
+              ) : (
+                <>
+                  Ετικέτα 70 × 35 mm σε προεκτυπωμένο χαρτί (λογότυπο και διεύθυνση υπάρχουν ήδη). Εκτυπωτής: <b>{PRINTER_HINT}</b>.
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -578,8 +585,14 @@ export default function LabelsBoard({
           <button type="button" role="tab" aria-selected={mode === "customers"} className={mode === "customers" ? "on" : ""} onClick={() => setMode("customers")}>
             Πελάτες (διεύθυνση)
           </button>
+          <button type="button" role="tab" aria-selected={mode === "pallets"} className={mode === "pallets" ? "on" : ""} onClick={() => setMode("pallets")}>
+            Παλέτες / θέσεις
+          </button>
         </div>
 
+        {mode === "pallets" ? (
+          <PalletLabels />
+        ) : (
         <div className={`lb-layout ${mode === "customers" ? "lb-layout-cust" : ""}`}>
           {mode === "customers" ? (
             <CustomerLabels busy={busy} error={error} notice={saved} onPreview={setCustPreview} onPrint={(it) => printAny(it)} onPdf={(it) => pdfAny(it)} />
@@ -935,6 +948,7 @@ export default function LabelsBoard({
             </details>
           </aside>
         </div>
+        )}
       </div>
     </>
   );

@@ -1834,3 +1834,8 @@ input:disabled { opacity: .75; }
 .sh-freebody .rp-hint, .sh-freebody .rp-notice { margin: 8px 14px; }
 .sh-free .sh-table td:nth-child(5), .sh-free .sh-table td:nth-child(6) { white-space: nowrap; }
 .sh-freecont td { border-top-style: dotted; }
+
+/* ετικέτες παλέτας 99×150 */
+.lb-frame.pl-frame, .lb-empty.pl-frame { aspect-ratio: 99 / 150; max-height: 70vh; }
+.pl-input { width: 100%; font-family: var(--font-mono), monospace; font-size: 14px; resize: vertical; }
+.pl-table td { vertical-align: top; font-size: 13px; }
