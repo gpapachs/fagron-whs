@@ -22,9 +22,13 @@ export type PalletLabel = {
     index: number; // 1..of: ποιος κωδικός της θέσης
     of: number;
   } | null;
+  /** έως 4 κωδικοί σε μία ετικέτα (λωρίδες κάτω από τη θέση) */
+  multi?: { items: PalletItem[]; first: number; of: number } | null;
   empty?: boolean; // ζητήθηκε απόθεμα αλλά η θέση είναι άδεια
   printedAt: Date;
 };
+
+export type PalletItem = { item: string; description: string; lots: PalletLot[]; total: number };
 
 export type PalletOp =
   | { t: "text"; x: number; y: number; text: string; size: number; bold: boolean; align?: "left" | "center" | "right" }
@@ -81,11 +85,11 @@ export function layoutPallet(l: PalletLabel, measure: Measure): PalletOp[] {
   const inner = W - 2 * M;
   const text = (x: number, y: number, t: string, size: number, bold: boolean, align: "left" | "center" | "right" = "left") =>
     ops.push({ t: "text", x, y, text: t, size, bold, align });
-  const footer = l.stock ? `Απόθεμα WMS ${fdate(l.printedAt)} · Fagron Hellas` : `Fagron Hellas · ${fdate(l.printedAt)}`;
+  const footer = l.stock || l.multi ? `Απόθεμα WMS ${fdate(l.printedAt)} · Fagron Hellas` : `Fagron Hellas · ${fdate(l.printedAt)}`;
 
   ops.push({ t: "rect", x: 2, y: 2, w: W - 4, h: PALLET_H - 4, fill: false, lw: 0.6 });
 
-  if (!l.stock) {
+  if (!l.stock && !l.multi) {
     // ---------------- ετικέτα θέσης
     text(M + 1, M + 6, "ΘΕΣΗ", 14, true);
     if (l.area) text(W - M - 1, M + 6, l.area, fit(measure, l.area, inner - 30, 11, 7, false), false, "right");
@@ -105,6 +109,8 @@ export function layoutPallet(l: PalletLabel, measure: Measure): PalletOp[] {
     text(W / 2, PALLET_H - M - 1, footer, 8, false, "center");
     return ops;
   }
+
+  if (l.multi) return layoutMulti(l, measure, ops, footer);
 
   // ---------------- ετικέτα αποθέματος (ένας κωδικός)
   const s = l.stock;
@@ -166,6 +172,72 @@ export function layoutPallet(l: PalletLabel, measure: Measure): PalletOp[] {
   ops.push({ t: "rect", x: M, y: ty - 10, w: inner, h: 13, fill: false, lw: 0.7 });
   text(M + 3, ty - 1, "ΣΥΝΟΛΟ", 14, true);
   text(W - M - 3, ty - 0.5, fqty(s.total), fit(measure, fqty(s.total), 50, 22, 12, true), true, "right");
+  text(W / 2, PALLET_H - M - 1, footer, 8, false, "center");
+  return ops;
+}
+
+const MMYY = (s: string | null) => {
+  const m = (s ?? "").match(/^(\d{4})-(\d{2})/);
+  return m ? `${m[2]}/${m[1].slice(2)}` : "—";
+};
+
+/** θέση + barcode στο πάνω μέρος, από κάτω 4 λωρίδες (μία ανά κωδικό) */
+function layoutMulti(l: PalletLabel, measure: Measure, ops: PalletOp[], footer: string): PalletOp[] {
+  const W = PALLET_W;
+  const inner = W - 2 * M;
+  const mu = l.multi!;
+  const text = (x: number, y: number, t: string, size: number, bold: boolean, align: "left" | "center" | "right" = "left") =>
+    ops.push({ t: "text", x, y, text: t, size, bold, align });
+  text(M + 1, M + 5.5, "ΘΕΣΗ", 10, true);
+  if (l.area) text(W - M - 1, M + 5.5, l.area, fit(measure, l.area, inner - 25, 9, 6, false), false, "right");
+  const ps = fit(measure, l.position, inner - 2, 28, 16, true);
+  let y = M + 8 + ps * PT_MM;
+  text(W / 2, y, l.position, ps, true, "center");
+  y += 2.5;
+  barcode(ops, l.position, y, 14, inner, 0.7);
+  y += 14 + 2;
+  ops.push({ t: "rect", x: M, y, w: inner, h: 0.9, fill: true });
+  const last = mu.first + mu.items.length - 1;
+  const cnt = mu.of > 1 ? `Κωδικοί ${mu.first}${last > mu.first ? `–${last}` : ""} από ${mu.of}` : "1 κωδικός";
+  y += 4.2;
+  text(M + 1, y, "ΑΠΟΘΕΜΑ ΘΕΣΗΣ", 8.5, true);
+  text(W - M - 1, y, cnt, 8.5, false, "right");
+  y += 1.3;
+  const top = y;
+  const slotH = (PALLET_H - M - 4.5 - top) / 4;
+  mu.items.forEach((it, i) => {
+    const y0 = top + i * slotH;
+    if (i > 0) ops.push({ t: "line", x1: M, y1: y0, x2: W - M, y2: y0, lw: 0.35 });
+    // κωδικός (αριστερά) + σύνολο (δεξιά)
+    const q = fqty(it.total);
+    const qs = fit(measure, q, 34, 16, 9, true);
+    text(W - M - 1, y0 + 6.4, q, qs, true, "right");
+    text(M + 1, y0 + 6.4, it.item, fit(measure, it.item, inner - measure(q, qs, true) - 6, 16, 9, true), true);
+    // barcode κωδικού αριστερά, παρτίδες δεξιά
+    const bw = 54;
+    if (code128Ok(it.item)) {
+      const mods = code128Modules(it.item);
+      const mod = Math.min(0.42, (bw - 2) / modulesWidth(mods));
+      ops.push({ t: "bars", x: M + 1, y: y0 + 8, w: modulesWidth(mods) * mod, h: 8.5, modules: mods });
+    }
+    const lx = M + bw + 3;
+    const lw = W - M - 1 - lx;
+    const lots = [...it.lots].sort((a, b) => (a.expiry ?? "9").localeCompare(b.expiry ?? "9") || a.lot.localeCompare(b.lot));
+    const lines =
+      lots.length === 1
+        ? [`Π. ${lots[0].lot || "—"}`, `Λήξη ${fexp(lots[0].expiry)}`]
+        : [
+            ...lots.slice(0, lots.length > 3 ? 2 : 3).map((r) => `${r.lot || "—"} · ${MMYY(r.expiry)} · ${fqty(r.qty)}`),
+            ...(lots.length > 3 ? [`+${lots.length - 2} παρτίδες (${fqty(lots.slice(2).reduce((a, r) => a + r.qty, 0))})`] : []),
+          ];
+    lines.forEach((t, k) => text(lx, y0 + 10 + k * 3.1, t, fit(measure, t, lw, 7.5, 5.5, k === 0 && lots.length === 1), k === 0 && lots.length === 1));
+    // περιγραφή (μία γραμμή, μικραίνει ή κόβεται)
+    const full = it.description || "—";
+    const ds = fit(measure, full, inner - 2, 9.5, 7, true);
+    let d = full;
+    for (let n = full.length; measure(d, ds, true) > inner - 2 && n > 4; n--) d = full.slice(0, n).trimEnd() + "…";
+    text(M + 1, y0 + slotH - 2.2, d, ds, true);
+  });
   text(W / 2, PALLET_H - M - 1, footer, 8, false, "center");
   return ops;
 }
@@ -320,7 +392,8 @@ export function stockLabels(
   position: string,
   area: string,
   rows: { item: string; description: string; lot: string | null; expiry: string | null; qty: number }[],
-  printedAt: Date
+  printedAt: Date,
+  perLabel: 1 | 4 = 1
 ): PalletLabel[] {
   const by = new Map<string, { description: string; lots: Map<string, PalletLot> }>();
   for (const r of rows) {
@@ -335,6 +408,15 @@ export function stockLabels(
   }
   const items = [...by.entries()].sort((a, b) => a[0].localeCompare(b[0], "el", { numeric: true }));
   if (!items.length) return [{ position, area, empty: true, printedAt }];
+  if (perLabel === 4) {
+    const all: PalletItem[] = items.map(([item, g]) => {
+      const lots = [...g.lots.values()];
+      return { item, description: g.description, lots, total: lots.reduce((a, r) => a + r.qty, 0) };
+    });
+    const out: PalletLabel[] = [];
+    for (let i = 0; i < all.length; i += 4) out.push({ position, area, printedAt, multi: { items: all.slice(i, i + 4), first: i + 1, of: all.length } });
+    return out;
+  }
   return items.map(([item, g], i) => {
     const lots = [...g.lots.values()];
     return {

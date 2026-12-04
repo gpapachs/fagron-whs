@@ -16,6 +16,7 @@ export default function PalletLabels() {
   const [text, setText] = useState("");
   const [kind, setKind] = useState<Kind>("position");
   const [copies, setCopies] = useState("1");
+  const [per, setPer] = useState<1 | 4>(4);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [cfg, setCfg] = useState<Cfg>({ printer: "", dpi: "auto", detected: {} });
@@ -34,6 +35,7 @@ export default function PalletLabels() {
       if (j) {
         setCfg((c) => ({ ...c, ...j.cfg }));
         if (j.kind) setKind(j.kind);
+        if (j.per === 1 || j.per === 4) setPer(j.per);
         if (typeof j.text === "string") setText(j.text);
       }
     } catch {
@@ -49,11 +51,11 @@ export default function PalletLabels() {
   }, []);
   useEffect(() => {
     try {
-      localStorage.setItem(LS, JSON.stringify({ cfg, kind, text: text.slice(0, 5000) }));
+      localStorage.setItem(LS, JSON.stringify({ cfg, kind, per, text: text.slice(0, 5000) }));
     } catch {
       /* τίποτα */
     }
-  }, [cfg, kind, text]);
+  }, [cfg, kind, per, text]);
 
   async function refreshPrinters() {
     try {
@@ -107,7 +109,7 @@ export default function PalletLabels() {
     const now = new Date();
     return list.map((p) => {
       const a = area.get(p) ?? stock.get(p)?.[0]?.area ?? "";
-      const labels = kind === "stock" ? stockLabels(p, a, stock.get(p) ?? [], now) : [{ position: p, area: a, printedAt: now }];
+      const labels = kind === "stock" ? stockLabels(p, a, stock.get(p) ?? [], now, per) : [{ position: p, area: a, printedAt: now }];
       return { position: p, area: a, known: area.has(p) || stock.has(p), labels };
     });
   }
@@ -210,9 +212,19 @@ export default function PalletLabels() {
             Μόνο θέση
           </button>
           <button type="button" className={kind === "stock" ? "on" : ""} onClick={() => setKind("stock")}>
-            Θέση + απόθεμα (1 ετικέτα ανά κωδικό)
+            Θέση + απόθεμα
           </button>
         </div>
+        {kind === "stock" && (
+          <div className="lb-kind" role="tablist" aria-label="Κωδικοί ανά ετικέτα">
+            <button type="button" className={per === 4 ? "on" : ""} onClick={() => { setPer(4); setRows(null); }}>
+              Έως 4 κωδικοί ανά ετικέτα
+            </button>
+            <button type="button" className={per === 1 ? "on" : ""} onClick={() => { setPer(1); setRows(null); }}>
+              1 ετικέτα ανά κωδικό
+            </button>
+          </div>
+        )}
         <div className="pl-range">
           <label className="field">
             Από θέση
@@ -302,12 +314,14 @@ export default function PalletLabels() {
                         {r.labels[0]?.empty ? (
                           <span className="dim">κενή θέση</span>
                         ) : (
-                          r.labels.map((l) => (
-                            <div key={l.stock!.item}>
-                              <b className="mono">{l.stock!.item}</b> <span className="dim">{l.stock!.description}</span> · {l.stock!.total.toLocaleString("el-GR")}
-                              {l.stock!.lots.length > 1 && <span className="dim"> ({l.stock!.lots.length} παρτίδες)</span>}
-                            </div>
-                          ))
+                          r.labels
+                            .flatMap((l) => (l.multi ? l.multi.items : l.stock ? [l.stock] : []))
+                            .map((it) => (
+                              <div key={it.item}>
+                                <b className="mono">{it.item}</b> <span className="dim">{it.description}</span> · {it.total.toLocaleString("el-GR")}
+                                {it.lots.length > 1 && <span className="dim"> ({it.lots.length} παρτίδες)</span>}
+                              </div>
+                            ))
                         )}
                       </td>
                     )}
