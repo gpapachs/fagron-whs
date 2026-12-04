@@ -1839,3 +1839,6 @@ input:disabled { opacity: .75; }
 .lb-frame.pl-frame, .lb-empty.pl-frame { aspect-ratio: 99 / 150; max-height: 70vh; }
 .pl-input { width: 100%; font-family: var(--font-mono), monospace; font-size: 14px; resize: vertical; }
 .pl-table td { vertical-align: top; font-size: 13px; }
+.pl-range { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: flex-end; }
+.pl-range .field { flex: 1 1 140px; min-width: 0; }
+.pl-range .field input { width: 100%; }

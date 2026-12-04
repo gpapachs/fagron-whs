@@ -16,6 +16,8 @@ export default function PalletLabels() {
   const [text, setText] = useState("");
   const [kind, setKind] = useState<Kind>("position");
   const [copies, setCopies] = useState("1");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [cfg, setCfg] = useState<Cfg>({ printer: "", dpi: "auto", detected: {} });
   const [rows, setRows] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -67,6 +69,13 @@ export default function PalletLabels() {
   }
 
   const parsed = parsePositions(text);
+  const range = from.trim() && to.trim() ? parsePositions(`${from.trim()}..${to.trim()}`) : null;
+  function addRange(replace: boolean) {
+    if (!range || range.error || !range.list.length) return;
+    const line = `${from.trim().toUpperCase()}..${to.trim().toUpperCase()}`;
+    setText((t) => (replace || !t.trim() ? line : `${t.trimEnd()}\n${line}`));
+    setRows(null);
+  }
   const nCopies = Math.max(1, Math.min(50, Math.floor(Number(copies) || 1)));
 
   /** θέσεις -> ετικέτες (με περιγραφή θέσης και, αν ζητηθεί, απόθεμα από το WMS) */
@@ -204,6 +213,35 @@ export default function PalletLabels() {
             Θέση + απόθεμα (1 ετικέτα ανά κωδικό)
           </button>
         </div>
+        <div className="pl-range">
+          <label className="field">
+            Από θέση
+            <input className="mono" value={from} onChange={(e) => setFrom(e.target.value)} placeholder="3PL-000001" />
+          </label>
+          <label className="field">
+            Έως θέση
+            <input
+              className="mono"
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") addRange(true);
+              }}
+              placeholder="3PL-000050"
+            />
+          </label>
+          <button type="button" className="btn primary sm" disabled={!range || !!range.error || !range.list.length} onClick={() => addRange(true)}>
+            Χρήση εύρους
+          </button>
+          <button type="button" className="btn ghost sm" disabled={!range || !!range.error || !range.list.length} onClick={() => addRange(false)} title="Προσθήκη στις θέσεις που υπάρχουν ήδη">
+            + Προσθήκη
+          </button>
+        </div>
+        {range && (
+          <p className={range.error ? "st-error" : "rp-hint"}>
+            {range.error ?? `${range.list.length} θέσεις: ${range.list[0]} … ${range.list[range.list.length - 1]}`}
+          </p>
+        )}
         <label className="field">
           Θέσεις
           <textarea
@@ -214,7 +252,7 @@ export default function PalletLabels() {
               setText(e.target.value);
               setRows(null);
             }}
-            placeholder={"μία ανά γραμμή, π.χ.\n3PL-000001\n14.03.02.04\nή εύρος: 3PL-000001..3PL-000020"}
+            placeholder={"μία ανά γραμμή, π.χ.\n3PL-000001\n14.03.02.04\nή εύρος: 3PL-000001..3PL-000020\n(ή 3PL-000001 έως 3PL-000020)"}
           />
         </label>
         <p className="rp-hint">
