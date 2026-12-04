@@ -113,7 +113,7 @@ export function layoutPallet(l: PalletLabel, measure: Measure): PalletOp[] {
   if (l.multi) return layoutMulti(l, measure, ops, footer);
 
   // ---------------- ετικέτα αποθέματος (ένας κωδικός)
-  const s = l.stock;
+  const s = l.stock!;
   text(M + 1, M + 5.5, "ΘΕΣΗ", 10, true);
   if (l.area) text(W - M - 1, M + 5.5, l.area, fit(measure, l.area, inner - 25, 9, 6, false), false, "right");
   const ps = fit(measure, l.position, inner - 2, 32, 16, true);
