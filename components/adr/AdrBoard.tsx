@@ -39,8 +39,8 @@ type CatRow = {
 type Status = "pending" | "msds" | "not_regulated" | "not_found" | "confirmed";
 const STATUS_TXT: Record<Status, string> = {
   pending: "Σε αναμονή",
-  msds: "Από MSDS",
-  not_regulated: "Όχι επικίνδυνο (MSDS)",
+  msds: "Επικίνδυνο (UN)",
+  not_regulated: "Όχι επικίνδυνο",
   not_found: "Δεν βρέθηκε MSDS",
   confirmed: "Επιβεβαιωμένο",
 };
@@ -335,14 +335,22 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
                     <span className={`adr-st ${r.status}`}>{STATUS_TXT[r.status]}</span>
                     {r.match && r.match !== "manual" && r.status !== "confirmed" && (
                       <div className="dim" title={r.msds_name ?? ""}>
-                        {r.match === "cas" ? "αντιστοίχιση CAS" : `αντιστοίχιση ονόματος ${Math.round((r.match_score ?? 0) * 100)}%`}
+                        {r.match === "atlantis"
+                          ? "πηγή: Atlantis (παρτίδα)"
+                          : r.match === "via60"
+                            ? "πηγή: κωδικός 60 (παρτίδα)"
+                            : r.match === "pubchem"
+                              ? "πηγή: PubChem"
+                              : r.match === "cas"
+                                ? "αντιστοίχιση CAS"
+                                : `MSDS fagron · ταίριασμα ${Math.round((r.match_score ?? 0) * 100)}%`}
                       </div>
                     )}
                   </td>
                   <td>
                     {r.msds_url && (
                       <a href={r.msds_url} target="_blank" rel="noreferrer" title={r.msds_name ?? ""}>
-                        GB
+                        {r.msds_url.includes("pubchem") ? "PubChem" : "GB"}
                       </a>
                     )}
                     {r.msds_url_gr && (
