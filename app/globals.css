@@ -1865,3 +1865,10 @@ input:disabled { opacity: .75; }
 .adr-modal .field input, .adr-modal .field select { width: 100%; }
 .adr-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 @media (max-width: 640px) { .adr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.adr-progress { margin: 2px 0 12px; }
+.adr-progress-bar { display: flex; height: 12px; border-radius: 999px; overflow: hidden; background: var(--surface-2); border: 1px solid var(--border); }
+.adr-progress-bar span { display: block; height: 100%; transition: width .4s ease; }
+.adr-progress-bar .ok { background: #16a34a; }
+.adr-progress-bar .pend { background: #f59e0b; }
+.adr-progress-bar .nf { background: #d1d5db; }
+.adr-progress-txt { font-size: 13px; margin-top: 4px; }

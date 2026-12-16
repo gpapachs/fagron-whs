@@ -70,6 +70,13 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
     }
     load();
   }, []);
+  // όσο υπάρχουν πρώτες ύλες σε αναμονή (διαβάζονται τα MSDS), ανανέωση κάθε 20″
+  const pendingN = rows?.filter((r) => r.status === "pending").length ?? 0;
+  useEffect(() => {
+    if (!pendingN) return;
+    const t = setInterval(load, 20000);
+    return () => clearInterval(t);
+  }, [pendingN]);
   useEffect(() => {
     try {
       localStorage.setItem(LS, JSON.stringify({ status, onlyUn }));
@@ -157,8 +164,28 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
   if (!rows.length)
     return <p className="rp-notice">Δεν έχουν φορτωθεί ακόμα πρώτες ύλες. Τα στοιχεία έρχονται από το Atlantis και τα MSDS της fagron.com.</p>;
 
+  const done = (counts.msds ?? 0) + (counts.not_regulated ?? 0) + (counts.confirmed ?? 0);
+  const matched = done + (counts.pending ?? 0);
+  const pct = (n: number) => `${((n / Math.max(1, counts.all)) * 100).toFixed(1)}%`;
   return (
     <>
+      <div className="adr-progress" title="Πρόοδος ανάγνωσης MSDS">
+        <div className="adr-progress-bar">
+          <span className="ok" style={{ width: pct(done) }} />
+          <span className="pend" style={{ width: pct(counts.pending ?? 0) }} />
+          <span className="nf" style={{ width: pct(counts.not_found ?? 0) }} />
+        </div>
+        <div className="adr-progress-txt">
+          <b>
+            Διαβάστηκαν {done} / {matched} MSDS ({Math.round((done / Math.max(1, matched)) * 100)}%)
+          </b>
+          <span className="dim">
+            {" "}
+            · {counts.all} πρώτες ύλες · {matched} με MSDS στη fagron.com · {counts.not_found ?? 0} χωρίς
+            {pendingN > 0 && " · ανανεώνεται αυτόματα"}
+          </span>
+        </div>
+      </div>
       <div className="adr-kpis">
         <button type="button" className={`adr-kpi ${!status && !onlyUn ? "on" : ""}`} onClick={() => { setStatus(""); setOnlyUn(false); }}>
           <b>{counts.all}</b>
