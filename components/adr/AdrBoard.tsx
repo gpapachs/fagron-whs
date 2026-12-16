@@ -22,6 +22,19 @@ export type AdrRow = {
   notes: string | null;
   updated_by: string | null;
   updated_at: string;
+  msds_key?: string | null;
+};
+type CatRow = {
+  key: string;
+  name: string;
+  cas: string | null;
+  urls: Record<string, string>;
+  un: string | null;
+  adr_class: string | null;
+  pg: string | null;
+  shipping_name: string | null;
+  regulated: boolean | null;
+  section14: string | null;
 };
 type Status = "pending" | "msds" | "not_regulated" | "not_found" | "confirmed";
 const STATUS_TXT: Record<Status, string> = {
@@ -43,6 +56,44 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
   const [edit, setEdit] = useState<AdrRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [catQ, setCatQ] = useState("");
+  const [catRes, setCatRes] = useState<CatRow[] | null>(null);
+
+  async function searchCat(term: string) {
+    const t = term.trim();
+    if (t.length < 2) {
+      setCatRes(null);
+      return;
+    }
+    const sb = createClient();
+    // όλες οι λέξεις να υπάρχουν στο όνομα (π.χ. «zinc ox») ή ταίριασμα CAS
+    let qb = sb.from("msds_catalog").select("key,name,cas,urls,un,adr_class,pg,shipping_name,regulated,section14").limit(25);
+    if (/^\d+-\d+-\d$/.test(t)) qb = qb.eq("cas", t);
+    else for (const w of t.split(/\s+/).filter(Boolean)) qb = qb.ilike("name", `%${w}%`);
+    const { data } = await qb.order("name");
+    setCatRes((data ?? []) as CatRow[]);
+  }
+  function pickCat(c: CatRow) {
+    if (!edit) return;
+    setEdit({
+      ...edit,
+      msds_key: c.key,
+      msds_name: c.name,
+      msds_cas: c.cas,
+      msds_url: c.urls?.GB ?? c.urls?.USA ?? c.urls?.GR ?? null,
+      msds_url_gr: c.urls?.GR ?? null,
+      un: c.un,
+      adr_class: c.adr_class,
+      pg: c.pg,
+      shipping_name: c.shipping_name,
+      section14: c.section14,
+      status: c.un ? "msds" : c.regulated === false ? "not_regulated" : "pending",
+      match: "manual",
+      match_score: null,
+    });
+    setCatRes(null);
+    setCatQ("");
+  }
 
   async function load() {
     const sb = createClient();
@@ -121,9 +172,16 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
       pg: edit.pg || null,
       shipping_name: edit.shipping_name?.trim() || null,
       msds_url: edit.msds_url?.trim() || null,
+      msds_url_gr: edit.msds_url_gr ?? null,
+      msds_key: edit.msds_key ?? null,
+      msds_name: edit.msds_name ?? null,
+      msds_cas: edit.msds_cas ?? null,
+      section14: edit.section14 ?? null,
+      match_score: edit.match_score ?? null,
       notes: edit.notes?.trim() || null,
       status: edit.status,
-      match: edit.match === "manual" || edit.msds_url !== rows?.find((r) => r.item === edit.item)?.msds_url ? "manual" : edit.match,
+      // κάθε χειροκίνητη αποθήκευση «κλειδώνει» τη γραμμή: η αυτόματη φόρτωση δεν την ξαναγράφει
+      match: "manual",
       updated_by: userEmail,
       updated_at: new Date().toISOString(),
     };
@@ -289,7 +347,7 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
                     )}
                   </td>
                   <td>
-                    <button type="button" className="btn ghost sm" onClick={() => setEdit({ ...r })}>
+                    <button type="button" className="btn ghost sm" onClick={() => { setEdit({ ...r }); setCatQ(""); setCatRes(null); }}>
                       ✎
                     </button>
                   </td>
@@ -314,6 +372,30 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
             <h2>
               <span className="mono">{edit.item}</span> · {edit.description}
             </h2>
+            <div className="adr-cat">
+              <label className="field">
+                Ταίριασμα με MSDS της fagron.com {edit.msds_name && <span className="dim">· τώρα: {edit.msds_name}</span>}
+                <input
+                  value={catQ}
+                  onChange={(e) => {
+                    setCatQ(e.target.value);
+                    searchCat(e.target.value);
+                  }}
+                  placeholder="π.χ. zinc ox, ethanol, 64-17-5…"
+                />
+              </label>
+              {catRes && (
+                <div className="adr-catres">
+                  {catRes.length === 0 && <div className="dim">Κανένα αποτέλεσμα</div>}
+                  {catRes.map((c) => (
+                    <button type="button" key={c.key} onClick={() => pickCat(c)}>
+                      <b>{c.name}</b> <span className="dim mono">{c.cas ?? ""}</span>
+                      <span className="adr-catun">{c.un ? `${c.un} · ${c.adr_class ?? ""}${c.pg ? ` · PG ${c.pg}` : ""}` : c.regulated === false ? "όχι επικίνδυνο" : "—"}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <div className="adr-grid">
               <label className="field">
                 UN
