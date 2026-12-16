@@ -45,6 +45,11 @@ const STATUS_TXT: Record<Status, string> = {
   confirmed: "Επιβεβαιωμένο",
 };
 const PGS = ["", "I", "II", "III"];
+// βότανα: κωδικοί 24-* ή περιγραφή «… CUT / WHOLE / LEAVES / FLOWER / ROOT / HERB …» (όχι εκχυλίσματα / έλαια)
+const HERB_RE = /\b(CUT|WHOLE|LEAVES|LEAF|FLOWERS?|BLOSSOMS?|ROOTS?|HERB|HERBAL TEA|BARK|SEEDS?|PETALS?|STEMS?|PEELS?|BERRIES|FRUITS?)\b/i;
+const NOT_HERB_RE = /\b(EXTRACT|OIL|TINCTURE|ESSENCE|GLYCOLIC)\b/i;
+export const isHerb = (r: { item: string; description: string }) =>
+  r.item.startsWith("24-") || (HERB_RE.test(r.description) && !NOT_HERB_RE.test(r.description));
 const LS = "adr.v1";
 
 export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
@@ -53,6 +58,7 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<"" | Status>("");
   const [onlyUn, setOnlyUn] = useState(false);
+  const [noHerbs, setNoHerbs] = useState(true);
   const [edit, setEdit] = useState<AdrRow | null>(null);
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -115,6 +121,7 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
       if (j) {
         setStatus(j.status ?? "");
         setOnlyUn(!!j.onlyUn);
+        if (typeof j.noHerbs === "boolean") setNoHerbs(j.noHerbs);
       }
     } catch {
       /* τίποτα */
@@ -130,16 +137,19 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
   }, [pendingN]);
   useEffect(() => {
     try {
-      localStorage.setItem(LS, JSON.stringify({ status, onlyUn }));
+      localStorage.setItem(LS, JSON.stringify({ status, onlyUn, noHerbs }));
     } catch {
       /* τίποτα */
     }
-  }, [status, onlyUn]);
+  }, [status, onlyUn, noHerbs]);
+  // βάση: χωρίς βότανα (εκτός αν έχουν UN = επικίνδυνα)
+  const base = useMemo(() => (rows ?? []).filter((r) => !noHerbs || !!r.un || !isHerb(r)), [rows, noHerbs]);
+  const herbsHidden = (rows?.length ?? 0) - base.length;
 
   const shown = useMemo(() => {
     if (!rows) return [];
     const t = q.trim().toLowerCase();
-    return rows.filter(
+    return base.filter(
       (r) =>
         (!status || r.status === status) &&
         (!onlyUn || !!r.un) &&
@@ -150,16 +160,16 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
           (r.un ?? "").toLowerCase().includes(t) ||
           (r.msds_name ?? "").toLowerCase().includes(t))
     );
-  }, [rows, q, status, onlyUn]);
+  }, [rows, base, q, status, onlyUn]);
 
   const counts = useMemo(() => {
-    const c: Record<string, number> = { all: rows?.length ?? 0, un: 0 };
-    for (const r of rows ?? []) {
+    const c: Record<string, number> = { all: base.length, un: 0 };
+    for (const r of base) {
       c[r.status] = (c[r.status] ?? 0) + 1;
       if (r.un) c.un++;
     }
     return c;
-  }, [rows]);
+  }, [base]);
 
   async function save() {
     if (!edit) return;
@@ -278,6 +288,9 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
         </label>
         <label className="st-check">
           <input type="checkbox" checked={onlyUn} onChange={(e) => setOnlyUn(e.target.checked)} /> Μόνο με UN
+        </label>
+        <label className="st-check" title="Κωδικοί 24-* και βότανα (CUT / WHOLE / LEAVES / FLOWERS / ROOT…). Όσα έχουν UN εμφανίζονται πάντα.">
+          <input type="checkbox" checked={noHerbs} onChange={(e) => setNoHerbs(e.target.checked)} /> Χωρίς βότανα{noHerbs && herbsHidden > 0 ? ` (−${herbsHidden})` : ""}
         </label>
         <button type="button" className="btn ghost" onClick={exportXlsx}>
           Excel ({shown.length})
