@@ -15,6 +15,7 @@ const LINKS = [
   { href: "/logistics", label: "Logistics" },
   { href: "/transfers", label: "Ενδοδιακινήσεις" },
   { href: "/labels", label: "Ετικέτες" },
+  { href: "/adr", label: "ADR / MSDS" },
   { href: "/analysis", label: "Ανάλυση" },
 ];
 

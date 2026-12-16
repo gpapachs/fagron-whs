@@ -1,0 +1,346 @@
+"use client";
+
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { createClient } from "@/lib/supabase/client";
+
+export type AdrRow = {
+  item: string;
+  description: string;
+  cas: string | null;
+  msds_name: string | null;
+  msds_cas: string | null;
+  msds_url: string | null;
+  msds_url_gr: string | null;
+  match: string | null;
+  match_score: number | null;
+  un: string | null;
+  adr_class: string | null;
+  pg: string | null;
+  shipping_name: string | null;
+  status: Status;
+  section14: string | null;
+  notes: string | null;
+  updated_by: string | null;
+  updated_at: string;
+};
+type Status = "pending" | "msds" | "not_regulated" | "not_found" | "confirmed";
+const STATUS_TXT: Record<Status, string> = {
+  pending: "Σε αναμονή",
+  msds: "Από MSDS",
+  not_regulated: "Όχι επικίνδυνο (MSDS)",
+  not_found: "Δεν βρέθηκε MSDS",
+  confirmed: "Επιβεβαιωμένο",
+};
+const PGS = ["", "I", "II", "III"];
+const LS = "adr.v1";
+
+export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
+  const [rows, setRows] = useState<AdrRow[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState<"" | Status>("");
+  const [onlyUn, setOnlyUn] = useState(false);
+  const [edit, setEdit] = useState<AdrRow | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+
+  async function load() {
+    const sb = createClient();
+    const all: AdrRow[] = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from("adr_materials").select("*").order("item").range(from, from + 999);
+      if (error) {
+        setErr(error.message);
+        return;
+      }
+      all.push(...((data ?? []) as AdrRow[]));
+      if (!data || data.length < 1000) break;
+    }
+    setRows(all);
+  }
+  useEffect(() => {
+    try {
+      const j = JSON.parse(localStorage.getItem(LS) ?? "null");
+      if (j) {
+        setStatus(j.status ?? "");
+        setOnlyUn(!!j.onlyUn);
+      }
+    } catch {
+      /* τίποτα */
+    }
+    load();
+  }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS, JSON.stringify({ status, onlyUn }));
+    } catch {
+      /* τίποτα */
+    }
+  }, [status, onlyUn]);
+
+  const shown = useMemo(() => {
+    if (!rows) return [];
+    const t = q.trim().toLowerCase();
+    return rows.filter(
+      (r) =>
+        (!status || r.status === status) &&
+        (!onlyUn || !!r.un) &&
+        (!t ||
+          r.item.toLowerCase().includes(t) ||
+          r.description.toLowerCase().includes(t) ||
+          (r.cas ?? r.msds_cas ?? "").includes(t) ||
+          (r.un ?? "").toLowerCase().includes(t) ||
+          (r.msds_name ?? "").toLowerCase().includes(t))
+    );
+  }, [rows, q, status, onlyUn]);
+
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { all: rows?.length ?? 0, un: 0 };
+    for (const r of rows ?? []) {
+      c[r.status] = (c[r.status] ?? 0) + 1;
+      if (r.un) c.un++;
+    }
+    return c;
+  }, [rows]);
+
+  async function save() {
+    if (!edit) return;
+    setSaving(true);
+    const sb = createClient();
+    const un = edit.un?.trim().toUpperCase().replace(/^(\d{4})$/, "UN$1") || null;
+    const row = {
+      un,
+      adr_class: edit.adr_class?.trim() || null,
+      pg: edit.pg || null,
+      shipping_name: edit.shipping_name?.trim() || null,
+      msds_url: edit.msds_url?.trim() || null,
+      notes: edit.notes?.trim() || null,
+      status: edit.status,
+      match: edit.match === "manual" || edit.msds_url !== rows?.find((r) => r.item === edit.item)?.msds_url ? "manual" : edit.match,
+      updated_by: userEmail,
+      updated_at: new Date().toISOString(),
+    };
+    const { error } = await sb.from("adr_materials").update(row).eq("item", edit.item);
+    setSaving(false);
+    if (error) {
+      setErr(error.message);
+      return;
+    }
+    setRows((cur) => (cur ?? []).map((r) => (r.item === edit.item ? { ...r, ...row } : r)));
+    setEdit(null);
+  }
+
+  async function exportXlsx() {
+    const XLSX = await import("xlsx");
+    const data = shown.map((r) => ({
+      Κωδικός: r.item,
+      Περιγραφή: r.description,
+      CAS: r.cas ?? r.msds_cas ?? "",
+      UN: r.un ?? "",
+      Κλάση: r.adr_class ?? "",
+      PG: r.pg ?? "",
+      "Ονομασία αποστολής": r.shipping_name ?? "",
+      Κατάσταση: STATUS_TXT[r.status],
+      "MSDS (fagron.com)": r.msds_name ?? "",
+      "MSDS PDF": r.msds_url ?? "",
+      Σημείωση: r.notes ?? "",
+    }));
+    const ws = XLSX.utils.json_to_sheet(data);
+    ws["!cols"] = [12, 40, 12, 9, 7, 6, 40, 20, 34, 60, 30].map((w) => ({ wch: w }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "ADR");
+    XLSX.writeFile(wb, `adr-protes-yles-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  }
+
+  if (err) return <p className="rp-notice error">{err}</p>;
+  if (!rows) return <p className="rp-hint">Φόρτωση…</p>;
+  if (!rows.length)
+    return <p className="rp-notice">Δεν έχουν φορτωθεί ακόμα πρώτες ύλες. Τα στοιχεία έρχονται από το Atlantis και τα MSDS της fagron.com.</p>;
+
+  return (
+    <>
+      <div className="adr-kpis">
+        <button type="button" className={`adr-kpi ${!status && !onlyUn ? "on" : ""}`} onClick={() => { setStatus(""); setOnlyUn(false); }}>
+          <b>{counts.all}</b>
+          <span>Πρώτες ύλες</span>
+        </button>
+        <button type="button" className={`adr-kpi warn ${onlyUn ? "on" : ""}`} onClick={() => { setOnlyUn(!onlyUn); setStatus(""); }}>
+          <b>{counts.un}</b>
+          <span>Με UN (επικίνδυνα)</span>
+        </button>
+        {(["not_regulated", "msds", "confirmed", "not_found", "pending"] as Status[]).map((s) => (
+          <button key={s} type="button" className={`adr-kpi ${status === s ? "on" : ""}`} onClick={() => { setStatus(status === s ? "" : s); setOnlyUn(false); }}>
+            <b>{counts[s] ?? 0}</b>
+            <span>{STATUS_TXT[s]}</span>
+          </button>
+        ))}
+      </div>
+      <div className="st-filters">
+        <label className="field grow">
+          Αναζήτηση
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="κωδικός, περιγραφή, CAS, UN…" />
+        </label>
+        <label className="field">
+          Κατάσταση
+          <select value={status} onChange={(e) => setStatus(e.target.value as Status | "")}>
+            <option value="">Όλες</option>
+            {(Object.keys(STATUS_TXT) as Status[]).map((s) => (
+              <option key={s} value={s}>
+                {STATUS_TXT[s]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="st-check">
+          <input type="checkbox" checked={onlyUn} onChange={(e) => setOnlyUn(e.target.checked)} /> Μόνο με UN
+        </label>
+        <button type="button" className="btn ghost" onClick={exportXlsx}>
+          Excel ({shown.length})
+        </button>
+      </div>
+
+      <div className="st-tablewrap">
+        <table className="st-table adr-table">
+          <thead>
+            <tr>
+              <th>Κωδικός</th>
+              <th>Περιγραφή</th>
+              <th>CAS</th>
+              <th>UN</th>
+              <th>Κλάση</th>
+              <th>PG</th>
+              <th>Ονομασία αποστολής</th>
+              <th>Κατάσταση</th>
+              <th>MSDS</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {shown.slice(0, 1500).map((r) => (
+              <Fragment key={r.item}>
+                <tr className={r.un ? "adr-dg" : undefined}>
+                  <td className="mono">
+                    <b>{r.item}</b>
+                  </td>
+                  <td>
+                    {r.description}
+                    {r.notes && <div className="dim">{r.notes}</div>}
+                  </td>
+                  <td className="mono">{r.cas ?? r.msds_cas ?? ""}</td>
+                  <td className="mono">
+                    <b>{r.un ?? ""}</b>
+                  </td>
+                  <td className="mono">{r.adr_class ?? ""}</td>
+                  <td className="mono">{r.pg ?? ""}</td>
+                  <td className="adr-name">{r.shipping_name ?? ""}</td>
+                  <td>
+                    <span className={`adr-st ${r.status}`}>{STATUS_TXT[r.status]}</span>
+                    {r.match && r.match !== "manual" && r.status !== "confirmed" && (
+                      <div className="dim" title={r.msds_name ?? ""}>
+                        {r.match === "cas" ? "αντιστοίχιση CAS" : `αντιστοίχιση ονόματος ${Math.round((r.match_score ?? 0) * 100)}%`}
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    {r.msds_url && (
+                      <a href={r.msds_url} target="_blank" rel="noreferrer" title={r.msds_name ?? ""}>
+                        GB
+                      </a>
+                    )}
+                    {r.msds_url_gr && (
+                      <>
+                        {" · "}
+                        <a href={r.msds_url_gr} target="_blank" rel="noreferrer">
+                          GR
+                        </a>
+                      </>
+                    )}
+                    {r.section14 && (
+                      <button type="button" className="btn ghost sm" onClick={() => setOpen(open === r.item ? null : r.item)} title="Ενότητα 14 του MSDS">
+                        §14
+                      </button>
+                    )}
+                  </td>
+                  <td>
+                    <button type="button" className="btn ghost sm" onClick={() => setEdit({ ...r })}>
+                      ✎
+                    </button>
+                  </td>
+                </tr>
+                {open === r.item && (
+                  <tr className="adr-s14">
+                    <td colSpan={10}>
+                      <pre>{r.section14}</pre>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+        {shown.length > 1500 && <p className="rp-hint">Εμφανίζονται οι πρώτες 1.500 από {shown.length} — στενέψτε την αναζήτηση.</p>}
+      </div>
+
+      {edit && (
+        <div className="adr-back" onClick={() => setEdit(null)}>
+          <div className="adr-modal" onClick={(e) => e.stopPropagation()}>
+            <h2>
+              <span className="mono">{edit.item}</span> · {edit.description}
+            </h2>
+            <div className="adr-grid">
+              <label className="field">
+                UN
+                <input value={edit.un ?? ""} onChange={(e) => setEdit({ ...edit, un: e.target.value })} placeholder="π.χ. UN1170 (κενό = όχι επικίνδυνο)" />
+              </label>
+              <label className="field">
+                Κλάση
+                <input value={edit.adr_class ?? ""} onChange={(e) => setEdit({ ...edit, adr_class: e.target.value })} placeholder="π.χ. 3, 8, 6.1" />
+              </label>
+              <label className="field">
+                PG
+                <select value={edit.pg ?? ""} onChange={(e) => setEdit({ ...edit, pg: e.target.value || null })}>
+                  {PGS.map((p) => (
+                    <option key={p} value={p}>
+                      {p || "—"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Κατάσταση
+                <select value={edit.status} onChange={(e) => setEdit({ ...edit, status: e.target.value as Status })}>
+                  {(Object.keys(STATUS_TXT) as Status[]).map((s) => (
+                    <option key={s} value={s}>
+                      {STATUS_TXT[s]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="field">
+              Ονομασία αποστολής
+              <input value={edit.shipping_name ?? ""} onChange={(e) => setEdit({ ...edit, shipping_name: e.target.value })} />
+            </label>
+            <label className="field">
+              MSDS PDF (σύνδεσμος)
+              <input value={edit.msds_url ?? ""} onChange={(e) => setEdit({ ...edit, msds_url: e.target.value })} />
+            </label>
+            <label className="field">
+              Σημείωση
+              <input value={edit.notes ?? ""} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} />
+            </label>
+            {edit.section14 && <pre className="adr-s14pre">{edit.section14}</pre>}
+            <div className="lb-actions">
+              <button type="button" className="btn ghost" onClick={() => setEdit(null)}>
+                Άκυρο
+              </button>
+              <button type="button" className="btn primary" disabled={saving} onClick={save}>
+                {saving ? "…" : "Αποθήκευση"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
