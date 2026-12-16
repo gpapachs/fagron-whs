@@ -205,6 +205,19 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
     setEdit(null);
   }
 
+  // γρήγορη αλλαγή κατάστασης από τη λίστα, χωρίς άνοιγμα της καρτέλας
+  async function quickStatus(r: AdrRow, st: Status) {
+    if (st === r.status) return;
+    const row = { status: st, match: "manual", updated_by: userEmail, updated_at: new Date().toISOString() };
+    const prev = r;
+    setRows((cur) => (cur ?? []).map((x) => (x.item === r.item ? { ...x, ...row } : x)));
+    const { error } = await createClient().from("adr_materials").update(row).eq("item", r.item);
+    if (error) {
+      setErr(error.message);
+      setRows((cur) => (cur ?? []).map((x) => (x.item === r.item ? prev : x)));
+    }
+  }
+
   async function exportXlsx() {
     const XLSX = await import("xlsx");
     const data = shown.map((r) => ({
@@ -332,7 +345,18 @@ export default function AdrBoard({ userEmail }: { userEmail: string | null }) {
                   <td className="mono">{r.pg ?? ""}</td>
                   <td className="adr-name">{r.shipping_name ?? ""}</td>
                   <td>
-                    <span className={`adr-st ${r.status}`}>{STATUS_TXT[r.status]}</span>
+                    <select
+                      className={`adr-st adr-stsel ${r.status}`}
+                      value={r.status}
+                      onChange={(e) => quickStatus(r, e.target.value as Status)}
+                      title="Αλλαγή κατάστασης"
+                    >
+                      {(Object.keys(STATUS_TXT) as Status[]).map((s) => (
+                        <option key={s} value={s}>
+                          {STATUS_TXT[s]}
+                        </option>
+                      ))}
+                    </select>
                     {r.match && r.match !== "manual" && r.status !== "confirmed" && (
                       <div className="dim" title={r.msds_name ?? ""}>
                         {r.match === "atlantis"
