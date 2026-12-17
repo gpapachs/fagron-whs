@@ -17,10 +17,14 @@ export type InvPosition = {
 /** παλιό sync: πολλές θέσεις σε ένα πεδίο «99.8, 99.11» */
 const splitPos = (p: string) => (p || "").split(/\s*,\s*/).filter(Boolean);
 
+/** κωδικοί που δεν μπαίνουν στην απογραφή */
+export const EXCLUDE = /^5[46]/;
+
 export function groupPositions(rows: StockRow[], today = new Date().toISOString().slice(0, 10)): InvPosition[] {
   const map = new Map<string, InvPosition>();
   for (const r of rows) {
     if (!(r.qty > 0)) continue;
+    if (EXCLUDE.test(r.item)) continue; // 54*/56* (δείγματα) εκτός απογραφής
     const ps = splitPos(r.position);
     for (const p of ps.length ? ps : ["(χωρίς θέση)"]) {
       let g = map.get(p);
