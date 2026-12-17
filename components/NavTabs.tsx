@@ -7,6 +7,7 @@ const LINKS = [
   { href: "/", label: "Πλάνο Αποθήκης" },
   { href: "/repack", label: "Ανασυσκευασία" },
   { href: "/stock", label: "Απόθεμα" },
+  { href: "/inventory", label: "Απογραφή" },
   { href: "/moves", label: "Κινήσεις" },
   { href: "/sales", label: "Παραγγελίες" },
   { href: "/orders", label: "Εκτελεσμένες" },
