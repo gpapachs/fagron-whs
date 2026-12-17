@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import AuthGate, { PageLoading, type SessionInfo } from "@/components/auth/AuthGate";
 import AppBar from "@/components/AppBar";
 import { loadStock } from "@/lib/stockData";
+import { createClient } from "@/lib/supabase/client";
 import { loadPdfFonts } from "@/lib/pdfFonts";
 import { groupPositions, type InvPosition } from "@/lib/inventory";
 import type { StockRow } from "@/lib/exports";
@@ -16,6 +17,8 @@ const key = (s: string) =>
 const fmtQty = (n: number) => n.toLocaleString("el-GR", { maximumFractionDigits: 3 });
 const fmtExp = (e: string | null) => (e ? `${e.slice(8, 10)}/${e.slice(5, 7)}/${e.slice(0, 4)}` : "");
 const LS = "inventory.opts.v1";
+type Counted = { position: string; counted_at: string; counted_by: string | null; sheet: string | null };
+const fmtWhen = (iso: string) => new Date(iso).toLocaleString("el-GR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 function Board({ session }: { session: SessionInfo }) {
   const [rows, setRows] = useState<StockRow[] | null>(null);
@@ -29,6 +32,65 @@ function Board({ session }: { session: SessionInfo }) {
   const [blind, setBlind] = useState(false);
   const [pagePer, setPagePer] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [counted, setCounted] = useState<Map<string, Counted>>(new Map());
+  const [cErr, setCErr] = useState<string | null>(null);
+  const [status, setStatus] = useState<"" | "todo" | "done">("");
+
+  async function loadCounted() {
+    const sb = createClient();
+    const out = new Map<string, Counted>();
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from("inventory_counts").select("position,counted_at,counted_by,sheet").range(from, from + 999);
+      if (error) {
+        setCErr(error.message);
+        return;
+      }
+      for (const r of (data || []) as Counted[]) out.set(r.position, r);
+      if (!data || data.length < 1000) break;
+    }
+    setCErr(null);
+    setCounted(out);
+  }
+  async function markCounted(codes: string[], sheet: string | null) {
+    if (!codes.length) return;
+    const who = (session.email || "").replace(/@whs\.local$/i, "") || null;
+    const now = new Date().toISOString();
+    const rows = codes.map((position) => ({ position, status: "counted", counted_at: now, counted_by: who, sheet }));
+    const sb = createClient();
+    for (let i = 0; i < rows.length; i += 500) {
+      const { error } = await sb.from("inventory_counts").upsert(rows.slice(i, i + 500), { onConflict: "position" });
+      if (error) {
+        setCErr(error.message);
+        return;
+      }
+    }
+    setCounted((m) => {
+      const n = new Map(m);
+      for (const r of rows) n.set(r.position, r);
+      return n;
+    });
+  }
+  async function unmark(codes: string[]) {
+    if (!codes.length) return;
+    const sb = createClient();
+    for (let i = 0; i < codes.length; i += 300) {
+      const { error } = await sb.from("inventory_counts").delete().in("position", codes.slice(i, i + 300));
+      if (error) {
+        setCErr(error.message);
+        return;
+      }
+    }
+    setCounted((m) => {
+      const n = new Map(m);
+      for (const c of codes) n.delete(c);
+      return n;
+    });
+  }
+  async function newRound() {
+    if (!counted.size) return;
+    if (!confirm(`Νέα απογραφή: θα μηδενιστεί η κατάσταση «Μετρημένο» σε ${counted.size} θέσεις. Συνέχεια;`)) return;
+    await unmark([...counted.keys()]);
+  }
 
   async function load() {
     setErr(null);
@@ -42,6 +104,7 @@ function Board({ session }: { session: SessionInfo }) {
   }
   useEffect(() => {
     load();
+    loadCounted();
     try {
       const o = JSON.parse(localStorage.getItem(LS) || "{}");
       setBlind(!!o.blind);
@@ -61,11 +124,13 @@ function Board({ session }: { session: SessionInfo }) {
     return all.filter((p) => {
       if (area && p.area !== area) return false;
       if (onlyExpired && !p.expired) return false;
+      if (status === "done" && !counted.has(p.code)) return false;
+      if (status === "todo" && counted.has(p.code)) return false;
       if (!t) return true;
       if (key(p.code).includes(t)) return true;
       return p.lines.some((l) => key(l.item).includes(t) || key(l.description).includes(t) || key(l.lot || "").includes(t) || key(l.serial || "").includes(t));
     });
-  }, [all, text, area, onlyExpired]);
+  }, [all, text, area, onlyExpired, status, counted]);
   const byArea = useMemo(() => {
     const m = new Map<string, InvPosition[]>();
     for (const p of shown) {
@@ -100,6 +165,7 @@ function Board({ session }: { session: SessionInfo }) {
       const [{ jsPDF }, { autoTable }, inv, fonts] = await Promise.all([import("jspdf"), import("jspdf-autotable"), import("@/lib/inventory"), loadPdfFonts()]);
       const { doc, fileName } = inv.countSheetPdf(jsPDF, autoTable, fonts, list, { blind, pagePerPosition: pagePer, generatedAt: new Date(), userEmail: session.email, syncedAt });
       doc.save(fileName);
+      await markCounted(list.map((p) => p.code), fileName);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -112,6 +178,9 @@ function Board({ session }: { session: SessionInfo }) {
 
   const selected = all.filter((p) => sel.has(p.code));
   const lines = shown.reduce((a, p) => a + p.lines.length, 0);
+  const scope = all.filter((p) => !area || p.area === area);
+  const doneN = scope.filter((p) => counted.has(p.code)).length;
+  const pct = scope.length ? Math.round((doneN / scope.length) * 1000) / 10 : 0;
 
   return (
     <>
@@ -137,12 +206,32 @@ function Board({ session }: { session: SessionInfo }) {
               </option>
             ))}
           </select>
+          <select value={status} onChange={(e) => setStatus(e.target.value as "" | "todo" | "done")}>
+            <option value="">Όλες (μετρημένες και μη)</option>
+            <option value="todo">Μη μετρημένες</option>
+            <option value="done">Μετρημένες</option>
+          </select>
           <label className="inv-chk">
             <input type="checkbox" checked={onlyExpired} onChange={(e) => setOnlyExpired(e.target.checked)} /> Μόνο με ληγμένα
           </label>
-          <button className="btn" onClick={load}>
+          <button className="btn" onClick={() => { load(); loadCounted(); }}>
             Ανανέωση
           </button>
+        </div>
+
+        <div className="inv-prog">
+          <div className="inv-prog-h">
+            <b>Πρόοδος απογραφής{area ? ` · ${area}` : ""}:</b> {doneN.toLocaleString("el-GR")} / {scope.length.toLocaleString("el-GR")} θέσεις μετρημένες
+            <span className="inv-pct">{pct.toLocaleString("el-GR")}%</span>
+            <span className="inv-sub">· απομένουν {(scope.length - doneN).toLocaleString("el-GR")}</span>
+            <button className="btn sm" onClick={newRound} disabled={!counted.size} title="Μηδενίζει την κατάσταση «Μετρημένο» σε όλες τις θέσεις">
+              Νέα απογραφή
+            </button>
+          </div>
+          <div className="inv-prog-bar">
+            <i style={{ width: `${pct}%` }} />
+          </div>
+          {cErr ? <p className="err">Κατάσταση καταμέτρησης: {cErr}</p> : null}
         </div>
 
         <div className="inv-bar inv-print">
@@ -167,7 +256,13 @@ function Board({ session }: { session: SessionInfo }) {
           <label className="inv-chk">
             <input type="checkbox" checked={pagePer} onChange={(e) => setPagePer(e.target.checked)} /> Κάθε θέση σε νέα σελίδα
           </label>
-          <button className="btn primary" disabled={busy || !sel.size} onClick={() => pdf(selected)}>
+          <button className="btn" disabled={busy || !sel.size} onClick={() => markCounted([...sel], null)} title="Χωρίς PDF">
+            ✓ Μετρημένες
+          </button>
+          <button className="btn" disabled={busy || !selected.some((p) => counted.has(p.code))} onClick={() => unmark([...sel])}>
+            Αναίρεση
+          </button>
+          <button className="btn primary" disabled={busy || !sel.size} onClick={() => pdf(selected)} title="Οι θέσεις του PDF σημειώνονται «Μετρημένες»">
             {busy ? "PDF…" : `PDF επιλεγμένων (${sel.size})`}
           </button>
         </div>
@@ -175,6 +270,8 @@ function Board({ session }: { session: SessionInfo }) {
 
         {byArea.map(([a, ps]) => {
           const allOn = ps.every((p) => sel.has(p.code));
+          const aTot = all.filter((p) => (p.area || "Χωρίς περιοχή") === a);
+          const aDone = aTot.filter((p) => counted.has(p.code)).length;
           return (
             <section key={a} className="inv-area">
               <h3>
@@ -182,11 +279,16 @@ function Board({ session }: { session: SessionInfo }) {
                   <input type="checkbox" checked={allOn} onChange={(e) => setMany(ps.map((p) => p.code), e.target.checked)} />
                   {a}
                 </label>
-                <span className="inv-sub">{ps.length} θέσεις</span>
+                <span className="inv-sub">
+                  {ps.length} θέσεις · μετρημένες {aDone}/{aTot.length}
+                </span>
+                <span className="inv-mini">
+                  <i style={{ width: `${aTot.length ? (aDone / aTot.length) * 100 : 0}%` }} />
+                </span>
               </h3>
               <div className="inv-grid">
                 {ps.map((p) => (
-                  <div key={p.code} className={`inv-tile${sel.has(p.code) ? " on" : ""}${p.expired ? " exp" : ""}`} onClick={() => setOpen(p)}>
+                  <div key={p.code} className={`inv-tile${sel.has(p.code) ? " on" : ""}${p.expired ? " exp" : ""}${counted.has(p.code) ? " done" : ""}`} onClick={() => setOpen(p)}>
                     <input
                       type="checkbox"
                       checked={sel.has(p.code)}
@@ -198,6 +300,7 @@ function Board({ session }: { session: SessionInfo }) {
                     <div className="inv-meta">
                       {p.items} κωδ. · {p.lines.length} γρ.{p.expired ? <span className="inv-expb"> · {p.expired} ληγμ.</span> : null}
                     </div>
+                    {counted.has(p.code) ? <div className="inv-st">✓ Μετρημένο · {fmtWhen(counted.get(p.code)!.counted_at)}</div> : null}
                   </div>
                 ))}
               </div>
@@ -216,11 +319,25 @@ function Board({ session }: { session: SessionInfo }) {
                 <p className="muted">
                   {open.area || "—"} · {open.items} κωδικοί · {open.lines.length} γραμμές · σύνολο {fmtQty(open.qty)}
                 </p>
+                <p className={counted.has(open.code) ? "inv-st big" : "muted"}>
+                  {counted.has(open.code)
+                    ? `✓ Μετρημένο · ${fmtWhen(counted.get(open.code)!.counted_at)}${counted.get(open.code)!.counted_by ? " · " + counted.get(open.code)!.counted_by : ""}`
+                    : "Κατάσταση: μη μετρημένο"}
+                </p>
               </div>
               <div className="inv-mbtn">
                 <button className="btn" onClick={() => toggle(open.code)}>
                   {sel.has(open.code) ? "Αφαίρεση από επιλογή" : "Προσθήκη στην επιλογή"}
                 </button>
+                {counted.has(open.code) ? (
+                  <button className="btn" onClick={() => unmark([open.code])}>
+                    Αναίρεση «Μετρημένο»
+                  </button>
+                ) : (
+                  <button className="btn" onClick={() => markCounted([open.code], null)}>
+                    ✓ Μετρημένο
+                  </button>
+                )}
                 <button className="btn primary" disabled={busy} onClick={() => pdf([open])}>
                   PDF θέσης
                 </button>
